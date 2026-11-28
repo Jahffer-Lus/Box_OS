@@ -1,0 +1,9 @@
+{
+  "id": "box.code",
+  "name": "BOX CODE",
+  "version": "1.0.0",
+  "description": "Reconhece e mostra informações do hardware do BOX",
+  "entry": "app.js",
+  "author": "BOX OS",
+  "runtime": "box-js"
+}
