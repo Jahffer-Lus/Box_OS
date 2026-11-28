@@ -1,0 +1,9 @@
+{
+  "id": "box.monitor",
+  "name": "BOX MONITOR",
+  "version": "1.0.0",
+  "description": "Monitor do sistema BOX OS",
+  "entry": "app.js",
+  "author": "BOX OS",
+  "runtime": "box-js"
+}
