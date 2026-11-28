@@ -1,0 +1,9 @@
+{
+  "id": "box.terminal",
+  "name": "BOX TERMINAL",
+  "version": "1.0.0",
+  "description": "Terminal de comandos do BOX OS",
+  "entry": "app.js",
+  "author": "BOX OS",
+  "runtime": "box-js"
+}
