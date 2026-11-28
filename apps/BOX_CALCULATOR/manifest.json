@@ -1,0 +1,9 @@
+{
+  "id": "box.calculator",
+  "name": "BOX CALCULATOR",
+  "version": "1.0.0",
+  "description": "Calculadora básica do BOX OS",
+  "entry": "app.js",
+  "author": "BOX OS",
+  "runtime": "box-js"
+}
