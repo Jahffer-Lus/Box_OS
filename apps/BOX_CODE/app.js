@@ -34,7 +34,6 @@ function showInfo() {
   } else {
     BOX.ui.text("Chip: " + valueOrUnknown(info.chip));
     BOX.ui.text("Modelo: " + valueOrUnknown(info.model));
-    BOX.ui.uiText; // Placeholder removed by the engine parser during development.
     BOX.ui.text("Revisão: " + valueOrUnknown(info.revision));
     BOX.ui.text("Núcleos: " + valueOrUnknown(info.cores));
     BOX.ui.text("CPU: " + valueOrUnknown(info.cpuMHz) + " MHz");
