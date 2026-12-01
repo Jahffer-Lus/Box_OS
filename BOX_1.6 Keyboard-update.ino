@@ -1,1499 +1,1135 @@
+/*
+ BOX CORE 2.0 — Wi-Fi + QWERTY TEST
+ ESP32 WROOM32 + ST7735 1.8" (160x128 landscape)
+ Base UI: 7 tiles, cube scale 70
+ Wi-Fi setup: CONTROL CENTER > WI-FI
+*/
 
-#include <avr/wdt.h>
-#include <EEPROM.h>
-#include <string.h>
-#include <stdio.h>
-#include <avr/pgmspace.h>
+#include <SPI.h>
+#include <WiFi.h>
 #include <Adafruit_GFX.h>
 #include <Adafruit_ST7735.h>
+#include <FS.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <HTTPClient.h>
+#include <WiFiClientSecure.h>
+#include <ArduinoJson.h> // Instale a biblioteca ArduinoJson pelo Gerenciador de Bibliotecas
 
-// BOX OS 1.6 - PINAGEM COMPATIVEL COM BOX_GAME_BRIDGE
-// TFT ST7735: CS D2, RST D3, DC D4, MOSI/SDA D5, SCLK D6
-// Joystick: SW D7, VRX A5, VRY A4
-// Sem buzzer, modulo RTC ou funcao de relogio.
-#define JOY_X A5
-#define JOY_Y A4
-#define JOY_SW 7
+// ==========================================
+// BOX YOUTUBE - COLOQUE SUA API KEY AQUI
+// ==========================================
+const char* YOUTUBE_API_KEY = "AIzaSyC5kwTm4iZOnVy83-_jySI1fPi_0y-uiT8k";
+// ==========================================
 
-#define TFT_CS 2
-#define TFT_RST 3
+
+#define TFT_CS 15
 #define TFT_DC 4
+#define TFT_RST 2
 #define TFT_MOSI 5
-#define TFT_SCLK 6
-Adafruit_ST7735 displayTFT(TFT_CS, TFT_DC, TFT_MOSI, TFT_SCLK, TFT_RST);
-#define CYAN  F("#55E6FF")
-#define WHITE F("#FFFFFF")
-#define GRAY  F("#AABBC8")
-#define DARK  F("#28445E")
-#define GREEN F("#36D17C")
-#define YELLOW F("#F2D34F")
-#define ORANGE F("#F39A38")
-#define RED F("#F04B4B")
+#define TFT_SCLK 18
+#define BES_RX 16
+#define BES_TX 17
 
-const byte TOTAL_APPS = 2;
-const byte TOTAL_CONFIG = 5;
+Adafruit_ST7735 tft(TFT_CS, TFT_DC, TFT_RST);
+HardwareSerial BES(2);
 
-const __FlashStringHelper *nomeApp(byte indice) {
-  switch (indice) {
-    case 0: return F("BOX FILES");
-    default: return F("CONFIG");
-  }
+const char* apps[] = {"BOX FILES","NOTIFICACOES","BOX THEMES","GAME CENTER","SYSTEM INFO","BOX STORE","CONTROL CENTER","BOX BROWSER"};
+const char* labels[] = {"FILES","NOTICE","THEMES","GAMES","INFO","STORE","CONTROL","WEB"};
+const uint8_t APP_COUNT = 8;
+
+enum Screen { MENU, APP, WIFI_MENU, WIFI_SCAN, WIFI_SAVED, KEYBOARD, WIFI_STATUS,
+              FILES_MENU, FILE_LIST, FILE_VIEW, FILE_ACTIONS, FILE_CONFIRM_DELETE, FILE_KEYBOARD, THEMES,
+              BROWSER_HOME, BROWSER_KEYBOARD, BROWSER_PAGE, YOUTUBE_RESULTS, YOUTUBE_DETAILS };
+Screen screen = MENU;
+int selected=0, appSelected=0;
+int joyX=512, joyY=512, joySW=1;
+bool besOnline=false;
+unsigned long lastRequest=0, lastButtonChange=0;
+bool buttonStable=false, buttonReadingPrevious=false;
+const unsigned long debounceMs=35;
+const int deadzone=230;
+bool joystickArmed=true; // one move per tilt; re-arm only when centered
+unsigned long lastBESData=0;
+
+// Paleta global: cada tema altera fundo, paineis, cartoes, selecao e textos.
+uint16_t cyan=ST7735_CYAN, dark=0x0841, tileColor=0x18C3;
+uint16_t uiBg=ST7735_BLACK, uiText=ST7735_WHITE;
+uint16_t uiPanel=0x2104, uiSelectFill=0x39E7, uiBorder=0x4208;
+String networks[18];
+int networkCount=0, networkSelected=0;
+String chosenSSID="", password="";
+bool showPassword=false, wifiConnecting=false;
+bool autoReconnectEnabled=true;
+unsigned long lastAutoReconnectAttempt=0;
+const unsigned long autoReconnectInterval=20000;
+String savedWifiSSIDs[5];
+int savedWifiCount=0, savedWifiSelected=0;
+int keyboardIndex=0, keyboardPage=0;
+
+// BOX FILES: usa LittleFS quando disponivel e NVS como alternativa na flash interna.
+const uint8_t MAX_FILES = 12;
+String fileNames[MAX_FILES];
+size_t fileSizes[MAX_FILES];
+int fileCount=0, currentFileIndex=0, fileActionSelected=0;
+bool fsReady=false;
+bool nvsFilesReady=false; // armazenamento alternativo na NVS da flash
+String fileName="", lastFileMessage="";
+uint8_t fileKeyboardMode=0; // 0 criar, 1 renomear
+
+// BOX THEMES: o tema escolhido e salvo na memoria permanente.
+Preferences boxPrefs;
+uint8_t themeIndex=0;
+
+// BOX BROWSER: mini navegador textual (sem renderizacao de imagens/CSS/JS).
+String browserAddress="https://pt.wikipedia.org/wiki/Minecraft";
+String browserPageText="Digite um endereco e selecione IR.";
+int browserScroll=0;
+int browserHomeSelected=0;
+// BOX YOUTUBE SEARCH: guarda ate cinco resultados da pesquisa atual.
+String youtubeQuery="";
+String youtubeTitles[5], youtubeChannels[5], youtubeIds[5];
+int youtubeCount=0, youtubeSelected=0;
+
+// QWERTY keyboard arranged as screen-sized selectable grid.
+// Pages: letters / numbers-symbols. Bottom row includes utility actions.
+const char* keyRowsLetters[] = {"QWERTYUIOP","ASDFGHJKL","ZXCVBNM"};
+const char* keyRowsNumbers[] = {"1234567890","!@#$%^&*()","-_.:/+{"};
+const int rowLengths[] = {10,9,7};
+
+void drawBoot();
+void drawRotatingCube(int cx,int cy,float half,float angle,uint16_t color);
+void drawMenu();
+void drawTile(int index);
+void drawAppIcon(int index,int cx,int cy,uint16_t color);
+void readBES();
+void updateButton();
+void handleJoystick();
+void drawAppScreen(int app);
+void drawWifiMenu();
+void scanWifi();
+void drawSavedWifiList();
+void loadSavedWifiList();
+void saveWifiCredentials(const String& ssid, const String& pass);
+void drawNetworkList();
+void drawKeyboard();
+void drawWifiStatus(const String& msg);
+void handleSelect();
+void handleKeyboardSelect();
+void connectWiFi();
+void startSavedWiFiOnBoot();
+void serviceAutoReconnect();
+void drawStatusBar(const char* title);
+void applyTheme(uint8_t index);
+void drawFilesMenu();
+void refreshFileList();
+void drawFileList();
+void drawFileView();
+void drawFileActions();
+void drawFileDeleteConfirm();
+void renameCurrentFile();
+void deleteCurrentFile();
+void drawFileKeyboard();
+void redrawCurrentKeyboard();
+void navigateKeyboard(int dir);
+void createNewFile();
+void drawThemesScreen();
+void drawBrowserHome();
+void drawBrowserKeyboard();
+void loadBrowserPage(bool searchMode);
+void drawBrowserPage();
+void searchYouTube();
+void drawYouTubeResults();
+void drawYouTubeDetails();
+String htmlToText(String html);
+String urlEncode(String text);
+
+void setup(){
+  Serial.begin(115200);
+  BES.begin(9600,SERIAL_8N1,BES_RX,BES_TX);
+  SPI.begin(TFT_SCLK,-1,TFT_MOSI,TFT_CS);
+  tft.initR(INITR_BLACKTAB);
+  tft.setRotation(1);
+  tft.fillScreen(uiBg);
+  WiFi.mode(WIFI_STA);
+  WiFi.setAutoReconnect(true);
+  WiFi.disconnect(true);
+
+  // NVS e a memoria flash nao-volatil usada tambem para guardar o tema.
+  // O BOX FILES pode usar essa mesma memoria como alternativa ao LittleFS.
+  nvsFilesReady=boxPrefs.begin("boxcore", false);
+  themeIndex=nvsFilesReady?boxPrefs.getUChar("theme", 0):0;
+  if(themeIndex>3) themeIndex=0;
+  applyTheme(themeIndex);
+
+  // Primeiro tenta montar LittleFS. Se a particao nao existir, o BOX FILES
+  // continua funcionando com NVS para guardar a lista de arquivos simples.
+  fsReady=LittleFS.begin(true);
+  if(fsReady) Serial.println("BOX FILES: LittleFS OK");
+  else if(nvsFilesReady) Serial.println("BOX FILES: LittleFS indisponivel; usando NVS");
+  else Serial.println("BOX FILES: LittleFS e NVS indisponiveis");
+
+  drawBoot();
+  drawMenu();
+  startSavedWiFiOnBoot();
 }
 
-const __FlashStringHelper *nomeOpcaoConfig(byte indice) {
-  switch (indice) {
-    case 0: return F("Tamanho da Fonte");
-    case 1: return F("Rotacao da Tela");
-    case 2: return F("Desligar");
-    case 3: return F("Reiniciar");
-    default: return F("Voltar");
-  }
+void loop(){
+  readBES();
+  serviceAutoReconnect();
+  if(millis()-lastRequest>120){lastRequest=millis();BES.println("JOYSTICK");}
+  updateButton();
+  handleJoystick();
 }
 
-
-enum Screen {
-  MENU,
-  CONFIG,
-  AJUSTAR_FONTE,
-  AJUSTAR_ROTACAO,
-  FILE_LIST,
-  FILE_VIEW,
-  FILE_EDIT
-};
-
-Screen tela = MENU;
-
-byte selecionado = 0;
-byte configSelecionada = 0;
-
-byte tamanhoFonte = 1;
-byte rotacaoTela = 3;
-byte configPrimeira = 0;
-
-const int CONFIG_EEPROM_BASE = 1008;
-const byte CONFIG_MAGIC = 0xB7;
-
-int centroX = 512;
-int centroY = 512;
-
-const int LIMITE_JOYSTICK = 130;
-
-unsigned long ultimoMovimento = 0;
-unsigned long ultimoBotao = 0;
-bool iniciado = false;
-bool ultimoEstadoBotao = HIGH;
-
-
-const byte FILE_MAGIC_0 = 'B';
-const byte FILE_MAGIC_1 = 'X';
-const byte FILE_MAGIC_2 = 'F';
-const int FILE_HEADER_SIZE = 8;
-const byte FILE_TOTAL_SLOTS = 5;
-const int FILE_SLOT_SIZE = 200;
-const byte FILE_NAME_SIZE = 12;
-const byte FILE_MAX_TEXT = 185;
-const byte FILE_ACTIVE_MARK = 0xA5;
-const int FILE_CONTENT_OFFSET = 15;
-
-byte indicesArquivos[FILE_TOTAL_SLOTS];
-byte qtdArquivos = 0;
-bool temEspacoArquivo = false;
-byte selecionadoArquivo = 0;
-byte arquivoSlotAtual = 0;
-byte acaoArquivo = 0;
-byte paginaArquivo = 0;
-char nomeArquivoAtual[FILE_NAME_SIZE + 1];
-char conteudoArquivo[FILE_MAX_TEXT + 1];
-uint16_t tamanhoConteudo = 0;
-byte corTextoAtual = 0;
-byte tecladoColuna = 0;
-byte tecladoLinha = 0;
-bool editandoNomeArquivo = false;
-bool tecladoSimbolos = false;
-char nomeTemporario[9];
-byte tamanhoNomeTemporario = 0;
-
-void mostrarListaArquivos();
-void atualizarBarraLeitorArquivo() {
-  displayTFT.fillRect(4, 104, 124, 24, ST77XX_BLACK);
-  const __FlashStringHelper *acao = F("VOLTAR");
-  if (acaoArquivo == 0) acao = F("EDITAR");
-  else if (acaoArquivo == 1) acao = F("RENOMEAR");
-  else if (acaoArquivo == 2) acao = F("APAGAR");
-  texto(5, 108, 1, CYAN, acao);
-}
-
-void mostrarLeitorArquivo();
-void mostrarEditorArquivo();
-void mostrarConfig();
-const char TECLADO_QWERTY[4][11] PROGMEM = {
-  "QWERTYUIOP",
-  "ASDFGHJKL",
-  "ZXCVBNM",
-  "1234567890"
-};
-
-const char TECLADO_SIMBOLOS[4][11] PROGMEM = {
-  "!@#$%^&*()",
-  "?,.:;~+-=",
-  "[]{}<>/",
-  "1234567890"
-};
-
-const byte TECLADO_LINHAS = 4;
-const byte TECLADO_LINHA_ACOES = 4;
-const byte ACAO_DEL = 0;
-const byte ACAO_ESPACO = 1;
-const byte ACAO_ENTER = 2;
-const byte ACAO_RGB = 3;
-const byte ACAO_OK = 4;
-const byte TOTAL_ACOES_TECLADO = 5;
-const byte MARCA_VERMELHO = 1;
-const byte MARCA_VERDE = 2;
-const byte MARCA_AZUL = 3;
-const byte MARCA_BRANCO = 4;
-
-
-void limpar() {
-  // Pisca rapidamente a tela sem exibir a transição branca.
-  displayTFT.enableDisplay(false);
-  delay(35);
-  displayTFT.enableDisplay(true);
-  displayTFT.fillScreen(ST77XX_BLACK);
-}
-
-void mostrarTela() {
-  // Mostra o quadro pronto de uma só vez.
-  displayTFT.enableDisplay(true);
-}
-
-
-void salvarConfiguracoes() {
-  EEPROM.update(CONFIG_EEPROM_BASE, CONFIG_MAGIC);
-  EEPROM.update(CONFIG_EEPROM_BASE + 1, 3);
-  EEPROM.update(CONFIG_EEPROM_BASE + 2, tamanhoFonte);
-  EEPROM.update(CONFIG_EEPROM_BASE + 3, rotacaoTela);
-  EEPROM.update(CONFIG_EEPROM_BASE + 4,
-    (byte)(CONFIG_MAGIC ^ tamanhoFonte ^ rotacaoTela ^ 3));
-}
-
-void carregarConfiguracoes() {
-  byte assinatura = EEPROM.read(CONFIG_EEPROM_BASE);
-  byte versao = EEPROM.read(CONFIG_EEPROM_BASE + 1);
-  byte fonte = EEPROM.read(CONFIG_EEPROM_BASE + 2);
-  byte valorAntigo = EEPROM.read(CONFIG_EEPROM_BASE + 3);
-  byte checksum = EEPROM.read(CONFIG_EEPROM_BASE + 4);
-
-  if (assinatura == CONFIG_MAGIC && versao == 3 &&
-      fonte >= 1 && fonte <= 4 && valorAntigo <= 3 &&
-      checksum == (byte)(CONFIG_MAGIC ^ fonte ^ valorAntigo ^ 3)) {
-    tamanhoFonte = fonte;
-    rotacaoTela = valorAntigo;
-  } else if (assinatura == CONFIG_MAGIC && versao == 2 &&
-             fonte >= 1 && fonte <= 4 && valorAntigo >= 1 &&
-             valorAntigo <= 4 &&
-             checksum == (byte)(CONFIG_MAGIC ^ fonte ^ valorAntigo)) {
-    // Mantem a fonte das versoes anteriores e preserva a orientacao atual.
-    tamanhoFonte = fonte;
-    rotacaoTela = 3;
-    salvarConfiguracoes();
-  } else {
-    tamanhoFonte = 1;
-    rotacaoTela = 3;
-    salvarConfiguracoes();
-  }
-}
-
-
-// Buzzer ATIVO: nao reproduz frequencias; usa apenas pulsos HIGH/LOW.
-void bipAtivo(unsigned int duracao) {
-  // BOX_GAME_BRIDGE nao utiliza buzzer; mantido vazio para compatibilidade.
-  (void)duracao;
-}
-
-void somClique() {
-  bipAtivo(35);
-}
-
-void somNavegacao() {
-  bipAtivo(22);
-}
-
-void somSucesso() {
-  bipAtivo(75);
-  delay(85);
-  bipAtivo(95);
-}
-
-void somErro() {
-  bipAtivo(180);
-  delay(70);
-  bipAtivo(180);
-}
-
-void somApagar() {
-  bipAtivo(65);
-  delay(75);
-  bipAtivo(100);
-}
-
-void somInicializacao() {
-  // Sequencia de pulsos: buzzer ativo nao permite variar o tom.
-  bipAtivo(65);
-  delay(45);
-  bipAtivo(65);
-  delay(45);
-  bipAtivo(65);
-  delay(45);
-  bipAtivo(150);
-}
-
-byte ajustarTamanhoFonte(byte tamanhoBase) {
-  int resultado = (int)tamanhoBase + (int)tamanhoFonte - 2;
-  if (resultado < 1) resultado = 1;
-  if (resultado > 6) resultado = 6;
-  return (byte)resultado;
-}
-
-uint16_t corTFT(const __FlashStringHelper *cor) {
-  char valor[8];
-  strcpy_P(valor, (PGM_P)cor);
-  return corTFT(valor);
-}
-
-uint16_t corTFT(const char *cor) {
-  if (!cor || cor[0] != '#') return ST77XX_WHITE;
-  char *fim;
-  unsigned long rgb = strtoul(cor + 1, &fim, 16);
-  byte r = (rgb >> 16) & 0xFF;
-  byte g = (rgb >> 8) & 0xFF;
-  byte b = rgb & 0xFF;
-  return displayTFT.color565(r, g, b);
-}
-
-void desenharTextoTFT(int x, int y, int tamanho, uint16_t cor, const char *mensagem, bool centralizar) {
-  if (!mensagem) return;
-  displayTFT.setTextWrap(false);
-  int16_t x1, y1;
-  uint16_t largura, altura;
-
-  // Diminui somente a linha atual se ela não couber na largura da TFT.
-  while (tamanho > 1) {
-    displayTFT.setTextSize(tamanho);
-    displayTFT.getTextBounds(mensagem, 0, 0, &x1, &y1, &largura, &altura);
-    if (largura <= displayTFT.width()) break;
-    tamanho--;
-  }
-
-  displayTFT.setTextSize(tamanho);
-  displayTFT.getTextBounds(mensagem, 0, 0, &x1, &y1, &largura, &altura);
-  if (centralizar) x -= largura / 2;
-  if (x < 0) x = 0;
-  if (x + (int)largura > displayTFT.width()) x = displayTFT.width() - largura;
-  if (y < 0) y = 0;
-  if (y + (int)altura > displayTFT.height()) y = displayTFT.height() - altura;
-
-  displayTFT.setTextColor(cor, ST77XX_BLACK);
-  displayTFT.setCursor(x, y);
-  displayTFT.print(mensagem);
-}
-
-void desenharTextoFlashTFT(int x, int y, int tamanho, uint16_t cor, const __FlashStringHelper *mensagem, bool centralizar) {
-  char buffer[48];
-  strncpy_P(buffer, (PGM_P)mensagem, sizeof(buffer) - 1);
-  buffer[sizeof(buffer) - 1] = '\0';
-  desenharTextoTFT(x, y, tamanho, cor, buffer, centralizar);
-}
-
-void texto(int x, int y, int tamanho, const __FlashStringHelper *cor, const __FlashStringHelper *mensagem) {
-  desenharTextoFlashTFT(x, y, ajustarTamanhoFonte(tamanho), corTFT(cor), mensagem, false);
-}
-
-void texto(int x, int y, int tamanho, const __FlashStringHelper *cor, const char *mensagem) {
-  desenharTextoTFT(x, y, ajustarTamanhoFonte(tamanho), corTFT(cor), mensagem, false);
-}
-
-void linha(int x1, int y1, int x2, int y2, const __FlashStringHelper *cor) {
-  displayTFT.drawLine(x1, y1, x2, y2, corTFT(cor));
-}
-
-void circulo(int x, int y, int raio, const __FlashStringHelper *cor) {
-  displayTFT.fillCircle(x, y, raio, corTFT(cor));
-}
-
-void retangulo(int x, int y, int largura, int altura, const __FlashStringHelper *cor) {
-  displayTFT.fillRect(x, y, largura, altura, corTFT(cor));
-}
-
-void retanguloArredondado(int x, int y, int largura, int altura, int raio, const __FlashStringHelper *cor) {
-  displayTFT.fillRoundRect(x, y, largura, altura, raio, corTFT(cor));
-}
-
-void textoCentro(int x, int y, int tamanho, const __FlashStringHelper *cor, const char *mensagem) {
-  desenharTextoTFT(x, y, tamanho, corTFT(cor), mensagem, true);
-}
-
-void textoCentro(int x, int y, int tamanho, const __FlashStringHelper *cor, const __FlashStringHelper *mensagem) {
-  desenharTextoFlashTFT(x, y, tamanho, corTFT(cor), mensagem, true);
-}
-
-int lerDirecaoX() {
-  int x = analogRead(JOY_X) - centroX;
-  if (x < -LIMITE_JOYSTICK) return -1;
-  if (x > LIMITE_JOYSTICK) return 1;
-  return 0;
-}
-
-int lerDirecaoY() {
-  int y = analogRead(JOY_Y) - centroY;
-  if (y < -LIMITE_JOYSTICK) return -1;
-  if (y > LIMITE_JOYSTICK) return 1;
-  return 0;
-}
-
-
-void calibrarJoystick() {
-  long sx = 0;
-  long sy = 0;
-
-  for (byte i = 0; i < 24; i++) {
-    sx += analogRead(JOY_X);
-    sy += analogRead(JOY_Y);
-    delay(5);
-  }
-
-  centroX = sx / 24;
-  centroY = sy / 24;
-}
-
-int lerDirecao() {
-  int x = analogRead(JOY_X) - centroX;
-  int y = analogRead(JOY_Y) - centroY;
-
-  if (abs(y) >= abs(x)) {
-    if (y < -LIMITE_JOYSTICK) return -1;
-    if (y > LIMITE_JOYSTICK) return 1;
-  } else {
-    if (x < -LIMITE_JOYSTICK) return -1;
-    if (x > LIMITE_JOYSTICK) return 1;
-  }
-
-  return 0;
-}
-
-bool botaoPressionado() {
-  bool estado = digitalRead(JOY_SW);
-
-  if (estado == LOW && ultimoEstadoBotao == HIGH &&
-      millis() - ultimoBotao > 250) {
-    ultimoEstadoBotao = LOW;
-    ultimoBotao = millis();
-    somClique();
-    return true;
-  }
-
-  if (estado == HIGH) {
-    ultimoEstadoBotao = HIGH;
-  }
-
-  return false;
-}
-
-const float vertices[8][3] PROGMEM = {
-  {-1,-1,-1}, {1,-1,-1},
-  {1,1,-1}, {-1,1,-1},
-  {-1,-1,1}, {1,-1,1},
-  {1,1,1}, {-1,1,1}
-};
-
-const byte arestas[12][2] PROGMEM = {
-  {0,1},{1,2},{2,3},{3,0},
-  {4,5},{5,6},{6,7},{7,4},
-  {0,4},{1,5},{2,6},{3,7}
-};
-
-void desenharCubo(float angulo, float pulo) {
-  int px[8], py[8];
-  const int centroX = displayTFT.width() / 2;
-  const int centroY = displayTFT.height() / 2 + 10;
-
-  float ca = cos(angulo);
-  float sa = sin(angulo);
-  float cb = cos(angulo * 0.65);
-  float sb = sin(angulo * 0.65);
-
-  for (byte i = 0; i < 8; i++) {
-    float x = pgm_read_float(&vertices[i][0]) * 19;
-    float y = pgm_read_float(&vertices[i][1]) * 19;
-    float z = pgm_read_float(&vertices[i][2]) * 19;
-
-    float xr = x * ca - z * sa;
-    float zr = x * sa + z * ca;
-    float yr = y * cb - zr * sb;
-
-    px[i] = centroX + (int)xr;
-    py[i] = centroY - (int)yr - (int)pulo;
-  }
-
-  // Apaga somente a área do cubo; o título permanece visível.
-  displayTFT.fillRect(centroX - 23, centroY - 34, 46, 70, ST77XX_BLACK);
-
-  for (byte i = 0; i < 12; i++) {
-    byte a = pgm_read_byte(&arestas[i][0]);
-    byte b = pgm_read_byte(&arestas[i][1]);
-    linha(px[a], py[a], px[b], py[b], CYAN);
-  }
-}
-
-// Redesenha somente uma opção do menu, sem tocar nos textos fixos.
-void desenharItemMenu(byte indice) {
-  if (indice >= TOTAL_APPS) return;
-  int y = 42 + indice * 18;
-  bool ativo = (indice == selecionado);
-
-  // Limpa apenas a área ocupada pelo texto dessa opção.
-  displayTFT.fillRect(5, y + 1, 118, 16, ST77XX_BLACK);
-  texto(8, y + 1, 2, ativo ? CYAN : WHITE, nomeApp(indice));
-
-  // Atualiza as duas linhas do destaque sem redesenhar o restante da tela.
-  uint16_t cor = ativo ? corTFT(CYAN) : ST77XX_BLACK;
-  displayTFT.drawFastHLine(5, y - 3, 119, cor);
-  displayTFT.drawFastHLine(5, y + 17, 119, cor);
-}
-
-void mostrarMenu() {
-  tela = MENU;
-  limpar();
-
-  texto(5, 3, 3, CYAN, F("APLICATIVOS"));
-  linha(5, 38, 123, 38, GRAY);
-
-  for (byte i = 0; i < TOTAL_APPS; i++) {
-    desenharItemMenu(i);
-  }
-
-  linha(5, 137, 123, 137, DARK);
-  mostrarTela();
-}
-
-
-// Redesenha somente o texto e o destaque de uma opção da configuração.
-void desenharItemConfig(byte item) {
-  if (item < configPrimeira || item >= TOTAL_CONFIG) return;
-  byte linhaMenu = item - configPrimeira;
-  if (linhaMenu >= 5) return;
-
-  int y = 31 + linhaMenu * 20;
-  bool ativo = (item == configSelecionada);
-
-  displayTFT.fillRect(4, y - 1, 120, 12, ST77XX_BLACK);
-  texto(7, y, 1, ativo ? CYAN : WHITE, nomeOpcaoConfig(item));
-
-  uint16_t cor = ativo ? corTFT(CYAN) : ST77XX_BLACK;
-  displayTFT.drawFastHLine(4, y - 3, 120, cor);
-  displayTFT.drawFastHLine(4, y + 15, 120, cor);
-}
-
-void mostrarConfig() {
-  tela = CONFIG;
-  limpar();
-  texto(5, 5, 3, CYAN, F("CONFIG"));
-  linha(5, 23, 123, 23, GRAY);
-
-  if (configSelecionada < configPrimeira) configPrimeira = configSelecionada;
-  if (configSelecionada >= configPrimeira + 5) configPrimeira = configSelecionada - 4;
-
-  for (byte linhaMenu = 0; linhaMenu < 5; linhaMenu++) {
-    byte item = configPrimeira + linhaMenu;
-    if (item >= TOTAL_CONFIG) break;
-    desenharItemConfig(item);
-  }
-  mostrarTela();
-}
-
-void mostrarAjusteRotacao() {
-  tela = AJUSTAR_ROTACAO;
-  limpar();
-
-  texto(5, 5, 3, CYAN, F("ROTACAO DA TELA"));
-  linha(5, 23, 123, 23, GRAY);
-
-  const __FlashStringHelper *opcoes[4] = {
-    F("0 GRAUS"),
-    F("90 GRAUS"),
-    F("180 GRAUS"),
-    F("270 GRAUS")
-  };
-
-  for (byte i = 0; i < 4; i++) {
-    int y = 34 + i * 20;
-    if (i == rotacaoTela) {
-      linha(4, y - 3, 124, y - 3, CYAN);
-      linha(4, y + 15, 124, y + 15, CYAN);
-    }
-    texto(9, y, 1, i == rotacaoTela ? CYAN : WHITE, opcoes[i]);
-  }
-
-  mostrarTela();
-}
-
-void mostrarAjusteFonte() {
-  tela = AJUSTAR_FONTE;
-  limpar();
-
-  texto(5, 5, 3, CYAN, F("TAMANHO DA FONTE"));
-  linha(5, 23, 123, 23, GRAY);
-
-  texto(8, 34, 1, GRAY, F("PREVIA DO TEXTO:"));
-  texto(8, 58, 2, WHITE, F("BOX OS"));
-  texto(8, 83, 1, WHITE, F("ABC abc 123"));
-
-  char valor[3];
-  snprintf_P(valor, sizeof(valor), PSTR("%d"), tamanhoFonte);
-  texto(99, 53, 2, CYAN, valor);
-
-  mostrarTela();
-}
-
-void desligarBOX() {
-  limpar();
-  texto(30, 65, 3, CYAN, F("BOX OS"));
-  texto(31, 91, 2, WHITE, F("DESLIGADO"));
-  mostrarTela();
-
-  while (true) {
-    delay(100);
-  }
-}
-
-
-void reiniciarBOX() {
-  for (byte repeticao = 0; repeticao < 3; repeticao++) {
-    limpar();
-    texto(20, 70, 2, CYAN, F("Reiniciando."));
-    mostrarTela();
-    delay(400);
-
-    limpar();
-    texto(20, 70, 2, CYAN, F("Reiniciando.."));
-    mostrarTela();
-    delay(400);
-
-    limpar();
-    texto(20, 70, 2, CYAN, F("Reiniciando..."));
-    mostrarTela();
-    delay(400);
-  }
-
-  wdt_enable(WDTO_15MS);
-
-  while (true) {
-  }
-}
-
-
-void abrirAplicativo() {
-  switch (selecionado) {
-    case 0: selecionadoArquivo = 0; mostrarListaArquivos(); break;
-    default: configSelecionada = 0; mostrarConfig(); break;
-  }
-}
-
-
-
-
-
-
-
-int enderecoSlot(byte slot) {
-  return FILE_HEADER_SIZE + (int)slot * FILE_SLOT_SIZE;
-}
-
-bool arquivoExiste(byte slot) {
-  if (slot >= FILE_TOTAL_SLOTS) return false;
-  return EEPROM.read(enderecoSlot(slot)) == FILE_ACTIVE_MARK;
-}
-
-void escreverArquivo(byte slot, const char *nome, const char *conteudo, uint16_t tamanho) {
-  if (slot >= FILE_TOTAL_SLOTS) return;
-  if (tamanho > FILE_MAX_TEXT) tamanho = FILE_MAX_TEXT;
-
-  int base = enderecoSlot(slot);
-  EEPROM.update(base, 0);
-
-  for (byte i = 0; i < FILE_NAME_SIZE; i++) {
-    char c = nome[i];
-    EEPROM.update(base + 1 + i, c);
-    if (c == '\0') {
-      for (byte j = i + 1; j < FILE_NAME_SIZE; j++) {
-        EEPROM.update(base + 1 + j, 0);
+void readBES(){
+  // Non-blocking line collection avoids long stalls during Wi-Fi/UI.
+  static char line[72]; static uint8_t pos=0;
+  while(BES.available()){
+    char c=BES.read();
+    if(c=='\n'){
+      line[pos]='\0';
+      String s=line; s.trim();
+      if(s.indexOf("ONLINE")>=0||s.indexOf("PONG")>=0) besOnline=true;
+      int ix=s.indexOf("X:"), iy=s.indexOf("Y:"), isw=s.indexOf("SW:");
+      if(ix>=0&&iy>ix&&isw>iy){
+        joyX=s.substring(ix+2,iy).toInt();
+        joyY=s.substring(iy+2,isw).toInt();
+        joySW=s.substring(isw+3).toInt();
+        besOnline=true;
+        lastBESData=millis();
       }
+      pos=0;
+    }else if(c!='\r'&&pos<sizeof(line)-1){line[pos++]=c;}
+  }
+}
+
+void drawBoot(){
+  // Limpa a tela uma unica vez. Durante a animacao, apenas as arestas do cubo
+  // anterior sao apagadas; o restante da interface nao pisca nem e redesenhado.
+  tft.fillScreen(uiBg);
+  tft.fillRect(0,0,160,18,dark);
+  tft.setTextColor(cyan);tft.setTextSize(1);tft.setCursor(45,5);tft.print("BOX CORE 2.0");
+
+  const float cubeSize=58.0, half=cubeSize/2.0;
+  int cx=80,cy=65;
+  float angle=0.0, previousAngle=0.0;
+  for(int f=0;f<42;f++){
+    if(f>0) drawRotatingCube(cx,cy,half,previousAngle,uiBg);
+    drawRotatingCube(cx,cy,half,angle,cyan);
+    previousAngle=angle;
+    angle+=0.12;
+    delay(35);
+  }
+  // Apaga somente as ultimas linhas do cubo e atualiza a pequena area central.
+  drawRotatingCube(cx,cy,half,previousAngle,uiBg);
+  tft.fillRoundRect(25,52,110,25,5,uiPanel);
+  tft.drawRoundRect(25,52,110,25,5,cyan);
+  tft.setTextColor(uiText);tft.setTextSize(1);tft.setCursor(42,61);
+  tft.print("Starting BOX...");
+  delay(450);
+}
+
+void drawRotatingCube(int cx,int cy,float half,float angle,uint16_t color){
+  float v[8][3]={{-1,-1,-1},{1,-1,-1},{1,1,-1},{-1,1,-1},{-1,-1,1},{1,-1,1},{1,1,1},{-1,1,1}};
+  int px[8],py[8];float ca=cos(angle),sa=sin(angle),cb=cos(angle*.72),sb=sin(angle*.72);
+  for(int i=0;i<8;i++){
+    float x=v[i][0]*half,y=v[i][1]*half,z=v[i][2]*half;
+    float rx=x*ca-z*sa,rz=x*sa+z*ca,ry=y*cb-rz*sb;
+    rz=y*sb+rz*cb;float p=150.0/(150.0+rz);
+    px[i]=cx+(int)(rx*p);py[i]=cy+(int)(ry*p);
+  }
+  const uint8_t e[12][2]={{0,1},{1,2},{2,3},{3,0},{4,5},{5,6},{6,7},{7,4},{0,4},{1,5},{2,6},{3,7}};
+  for(int i=0;i<12;i++)tft.drawLine(px[e[i][0]],py[e[i][0]],px[e[i][1]],py[e[i][1]],color);
+}
+
+void drawMenu(){
+  screen=MENU;selected=constrain(selected,0,APP_COUNT-1);
+  tft.fillScreen(uiBg);tft.fillRect(0,0,160,18,dark);
+  tft.setTextSize(1);tft.setTextColor(cyan);tft.setCursor(4,5);tft.print("BOX OS 2.0");
+  tft.setTextColor(uiText);tft.setCursor(116,5);tft.print(besOnline?"BES OK":"BES ..");
+  for(int i=0;i<APP_COUNT;i++)drawTile(i);
+}
+void drawTile(int i){
+  int col=i%4,row=i/4,x=3+col*39,y=24+row*50,w=36,h=44;
+  uint16_t outline=(i==selected)?cyan:uiBorder;
+  tft.fillRoundRect(x,y,w,h,5,tileColor);tft.drawRoundRect(x,y,w,h,5,outline);
+  drawAppIcon(i,x+18,y+12,(i==selected)?cyan:uiText);
+  tft.setTextSize(1);tft.setTextColor(uiText);
+  int tw=strlen(labels[i])*6;tft.setCursor(x+(w-tw)/2,y+28);tft.print(labels[i]);
+}
+void drawAppIcon(int i,int cx,int cy,uint16_t c){
+  switch(i){
+    case 0:tft.drawRoundRect(cx-8,cy-5,16,12,2,c);tft.drawLine(cx-7,cy-7,cx-1,cy-7,c);break;
+    case 1:tft.drawCircle(cx,cy-1,5,c);tft.drawLine(cx-5,cy+4,cx+5,cy+4,c);tft.drawPixel(cx,cy+6,c);break;
+    case 2:tft.drawCircle(cx,cy,7,c);tft.fillCircle(cx-3,cy-2,2,c);tft.fillCircle(cx+3,cy-2,2,c);tft.fillCircle(cx-3,cy+3,2,c);break;
+    case 3:tft.drawRoundRect(cx-8,cy-4,16,9,3,c);tft.drawLine(cx-5,cy,cx+1,cy,c);tft.drawLine(cx-2,cy-3,cx-2,cy+3,c);tft.drawPixel(cx+4,cy-1,c);tft.drawPixel(cx+6,cy+2,c);break;
+    case 4:tft.drawCircle(cx,cy,7,c);tft.setTextColor(c);tft.setCursor(cx-2,cy-4);tft.print("i");break;
+    case 5:tft.drawRect(cx-6,cy-4,12,10,c);tft.drawLine(cx-4,cy-6,cx+4,cy-6,c);break;
+    case 6:tft.drawCircle(cx,cy,5,c);tft.drawCircle(cx,cy,2,c);for(int a=0;a<8;a++){float q=a*.785398;tft.drawLine(cx+cos(q)*5,cy+sin(q)*5,cx+cos(q)*8,cy+sin(q)*8,c);}break;
+    case 7:tft.drawCircle(cx,cy,7,c);tft.drawFastVLine(cx,cy-6,12,c);tft.drawFastHLine(cx-6,cy,12,c);tft.drawLine(cx-4,cy-4,cx+4,cy-4,c);tft.drawLine(cx-4,cy+4,cx+4,cy+4,c);break;
+  }
+}
+
+void drawStatusBar(const char* title){
+  tft.fillScreen(uiBg);tft.fillRect(0,0,160,18,dark);
+  tft.setTextColor(cyan);tft.setTextSize(1);tft.setCursor(4,5);tft.print(title);
+}
+void drawAppScreen(int app){
+  screen=APP;appSelected=app;drawStatusBar(apps[app]);
+  tft.drawFastHLine(4,22,152,cyan);tft.setTextColor(uiText);
+  tft.setCursor(12,48);tft.print("Modulo selecionado:");
+  tft.setCursor(12,62);tft.print(apps[app]);
+  tft.setTextColor(cyan);tft.setCursor(12,104);tft.print("BES: ");tft.print(besOnline?"CONECTADO":"AGUARDANDO");
+  tft.setTextColor(uiText);tft.setCursor(12,118);tft.print("SW: voltar");
+}
+
+
+void applyTheme(uint8_t index){
+  themeIndex=index;
+  switch(index){
+    case 0: // CYAN
+      cyan=ST7735_CYAN; dark=0x0841; tileColor=0x18C3;
+      uiBg=ST7735_BLACK; uiText=ST7735_WHITE; uiPanel=0x2104;
+      uiSelectFill=0x39E7; uiBorder=0x4208;
       break;
-    }
-  }
-
-  EEPROM.update(base + 13, (byte)(tamanho & 0xFF));
-  EEPROM.update(base + 14, (byte)(tamanho >> 8));
-
-  for (uint16_t i = 0; i < tamanho; i++) {
-    EEPROM.update(base + FILE_CONTENT_OFFSET + i, (byte)conteudo[i]);
-  }
-
-  EEPROM.update(base, FILE_ACTIVE_MARK);
-}
-
-void lerNomeArquivo(byte slot, char *destino) {
-  int base = enderecoSlot(slot);
-  for (byte i = 0; i < FILE_NAME_SIZE; i++) {
-    destino[i] = (char)EEPROM.read(base + 1 + i);
-  }
-  destino[FILE_NAME_SIZE] = '\0';
-}
-
-void carregarArquivo(byte slot) {
-  int base = enderecoSlot(slot);
-  lerNomeArquivo(slot, nomeArquivoAtual);
-
-  tamanhoConteudo = (uint16_t)EEPROM.read(base + 13);
-  tamanhoConteudo |= ((uint16_t)EEPROM.read(base + 14) << 8);
-  if (tamanhoConteudo > FILE_MAX_TEXT) tamanhoConteudo = 0;
-
-  for (uint16_t i = 0; i < tamanhoConteudo; i++) {
-    conteudoArquivo[i] = (char)EEPROM.read(base + FILE_CONTENT_OFFSET + i);
-  }
-  conteudoArquivo[tamanhoConteudo] = '\0';
-  arquivoSlotAtual = slot;
-}
-
-void apagarArquivo(byte slot) {
-  if (slot >= FILE_TOTAL_SLOTS) return;
-  EEPROM.update(enderecoSlot(slot), 0);
-}
-
-void inicializarBoxFiles() {
-  bool assinaturaValida =
-    EEPROM.read(0) == FILE_MAGIC_0 &&
-    EEPROM.read(1) == FILE_MAGIC_1 &&
-    EEPROM.read(2) == FILE_MAGIC_2;
-
-  byte versaoFormato = EEPROM.read(3);
-
-  if (assinaturaValida && versaoFormato == 1) {
-    EEPROM.update(enderecoSlot(0), 0);
-    EEPROM.update(3, 2);
-    char nomeAntigo[FILE_NAME_SIZE + 1];
-    lerNomeArquivo(1, nomeAntigo);
-    if (strcmp(nomeAntigo, "CREDITOS.TXT") == 0) EEPROM.update(enderecoSlot(1), 0);
-    return;
-  }
-
-  if (assinaturaValida && versaoFormato == 2) {
-    char nomeAntigo[FILE_NAME_SIZE + 1];
-    lerNomeArquivo(1, nomeAntigo);
-    if (strcmp(nomeAntigo, "CREDITOS.TXT") == 0) EEPROM.update(enderecoSlot(1), 0);
-    return;
-  }
-
-  EEPROM.update(0, FILE_MAGIC_0);
-  EEPROM.update(1, FILE_MAGIC_1);
-  EEPROM.update(2, FILE_MAGIC_2);
-  EEPROM.update(3, 2);
-  for (byte i = 4; i < FILE_HEADER_SIZE; i++) EEPROM.update(i, 0);
-
-  for (byte slot = 0; slot < FILE_TOTAL_SLOTS; slot++) {
-    EEPROM.update(enderecoSlot(slot), 0);
-  }
-
-}
-
-void atualizarListaArquivos() {
-  qtdArquivos = 0;
-  temEspacoArquivo = false;
-
-  for (byte slot = 0; slot < FILE_TOTAL_SLOTS; slot++) {
-    if (arquivoExiste(slot)) {
-      indicesArquivos[qtdArquivos++] = slot;
-    } else {
-      temEspacoArquivo = true;
-    }
-  }
-}
-
-
-void calcularArmazenamento(uint16_t &usados, uint16_t &capacidade) {
-  usados = 0;
-  capacidade = FILE_TOTAL_SLOTS * FILE_SLOT_SIZE;
-
-  for (byte slot = 0; slot < FILE_TOTAL_SLOTS; slot++) {
-    if (arquivoExiste(slot)) usados += FILE_SLOT_SIZE;
-  }
-}
-
-void desenharBarraArmazenamento(bool mostrarDetalhes) {
-  uint16_t usados = 0;
-  uint16_t capacidade = 0;
-  calcularArmazenamento(usados, capacidade);
-
-  byte percentual = capacidade ? (usados * 100UL) / capacidade : 0;
-  const __FlashStringHelper *cor = GREEN;
-  if (percentual >= 90) cor = RED;
-  else if (percentual >= 70) cor = ORANGE;
-  else if (percentual >= 50) cor = YELLOW;
-
-  texto(5, 24, 1, GRAY, F("USO EEPROM"));
-  char porcentagem[6];
-  snprintf_P(porcentagem, sizeof(porcentagem), PSTR("%u%%"), percentual);
-  texto(96, 24, 1, cor, porcentagem);
-
-  retangulo(5, 30, 118, 7, DARK);
-  int larguraPreenchida = (118L * usados) / capacidade;
-  if (larguraPreenchida > 0) {
-    retangulo(5, 30, larguraPreenchida, 7, cor);
-  }
-
-  if (mostrarDetalhes) {
-    char memoria[20];
-    snprintf_P(memoria, sizeof(memoria), PSTR("%u/%u BYTES"), usados, capacidade);
-    texto(5, 41, 1, WHITE, memoria);
-  }
-}
-
-// Atualiza somente uma linha visível da lista, incluindo seu destaque.
-void desenharItemListaArquivo(byte item, byte primeiro) {
-  if (item < primeiro) return;
-  byte linhaLista = item - primeiro;
-  if (linhaLista >= 5) return;
-
-  byte totalItens = qtdArquivos + (temEspacoArquivo ? 1 : 0) + 1;
-  if (item >= totalItens) return;
-
-  int y = 43 + linhaLista * 17;
-  bool ativo = (item == selecionadoArquivo);
-
-  // Limpa apenas a área do texto desta linha.
-  displayTFT.fillRect(4, y - 1, 120, 12, ST77XX_BLACK);
-
-  if (item < qtdArquivos) {
-    char nome[FILE_NAME_SIZE + 1];
-    lerNomeArquivo(indicesArquivos[item], nome);
-    texto(7, y, 1, ativo ? CYAN : WHITE, nome);
-  } else if (temEspacoArquivo && item == qtdArquivos) {
-    texto(7, y, 1, ativo ? CYAN : WHITE, F("NOVO ARQUIVO"));
-  } else {
-    texto(7, y, 1, ativo ? CYAN : WHITE, F("VOLTAR"));
-  }
-
-  uint16_t cor = ativo ? corTFT(CYAN) : ST77XX_BLACK;
-  displayTFT.drawFastHLine(4, y - 3, 120, cor);
-  displayTFT.drawFastHLine(4, y + 13, 120, cor);
-}
-
-void mostrarListaArquivos() {
-  tela = FILE_LIST;
-  atualizarListaArquivos();
-  limpar();
-
-  texto(5, 3, 3, CYAN, F("BOX FILES"));
-  linha(5, 20, 123, 20, GRAY);
-  desenharBarraArmazenamento(false);
-
-  byte totalItens = qtdArquivos + (temEspacoArquivo ? 1 : 0) + 1;
-  byte itemVoltar = totalItens - 1;
-
-  if (selecionadoArquivo >= totalItens) {
-    selecionadoArquivo = itemVoltar;
-  }
-
-  byte primeiro = 0;
-  if (selecionadoArquivo >= 5) {
-    primeiro = selecionadoArquivo - 4;
-  }
-
-  for (byte linhaLista = 0; linhaLista < 5; linhaLista++) {
-    byte item = primeiro + linhaLista;
-    if (item >= totalItens) break;
-    desenharItemListaArquivo(item, primeiro);
-  }
-
-  char memoria[20];
-  snprintf_P(memoria, sizeof(memoria), PSTR("%u/5 ARQUIVOS"), qtdArquivos);
-  texto(5, 137, 1, GRAY, memoria);
-  mostrarTela();
-}
-
-void criarArquivoNovo() {
-  byte slotLivre = 255;
-  for (byte slot = 0; slot < FILE_TOTAL_SLOTS; slot++) {
-    if (!arquivoExiste(slot)) {
-      slotLivre = slot;
+    case 1: // AMBER
+      cyan=0xFD20; dark=0x3100; tileColor=0x6200;
+      uiBg=0x1082; uiText=0xFFDF; uiPanel=0x4120;
+      uiSelectFill=0x8A20; uiBorder=0x8A00;
       break;
-    }
-  }
-
-  if (slotLivre == 255) {
-    somErro();
-    limpar();
-    texto(5, 55, 2, CYAN, F("MEMORIA CHEIA"));
-    texto(5, 85, 1, WHITE, F("APAGUE UM ARQUIVO"));
-    mostrarTela();
-    delay(1000);
-    mostrarListaArquivos();
-    return;
-  }
-
-  char nome[FILE_NAME_SIZE + 1];
-  snprintf_P(nome, sizeof(nome), PSTR("NOVO%02u.TXT"), slotLivre);
-  escreverArquivo(slotLivre, nome, "", 0);
-  somSucesso();
-  carregarArquivo(slotLivre);
-  editandoNomeArquivo = false;
-  corTextoAtual = 0;
-  tecladoColuna = 0;
-  tecladoLinha = 0;
-  mostrarEditorArquivo();
-}
-
-void abrirArquivoSelecionado() {
-  atualizarListaArquivos();
-
-  byte totalItens = qtdArquivos + (temEspacoArquivo ? 1 : 0) + 1;
-  byte itemVoltar = totalItens - 1;
-
-  if (selecionadoArquivo >= totalItens) return;
-
-  if (selecionadoArquivo == itemVoltar) {
-    mostrarMenu();
-    return;
-  }
-
-  if (temEspacoArquivo && selecionadoArquivo == qtdArquivos) {
-    criarArquivoNovo();
-    return;
-  }
-
-  if (selecionadoArquivo < qtdArquivos) {
-    carregarArquivo(indicesArquivos[selecionadoArquivo]);
-    corTextoAtual = ultimaCorConteudo();
-    paginaArquivo = 0;
-    acaoArquivo = 0;
-    mostrarLeitorArquivo();
+    case 2: // PINK
+      cyan=0xF81F; dark=0x3009; tileColor=0x600D;
+      uiBg=0x1805; uiText=0xFFE7; uiPanel=0x400A;
+      uiSelectFill=0x8011; uiBorder=0x7810;
+      break;
+    case 3: // MATRIX
+      cyan=0x07E0; dark=0x0200; tileColor=0x03A0;
+      uiBg=0x0000; uiText=0xBFEF; uiPanel=0x0120;
+      uiSelectFill=0x0340; uiBorder=0x03E0;
+      break;
+    default:
+      themeIndex=0; cyan=ST7735_CYAN; dark=0x0841; tileColor=0x18C3;
+      uiBg=ST7735_BLACK; uiText=ST7735_WHITE; uiPanel=0x2104;
+      uiSelectFill=0x39E7; uiBorder=0x4208;
+      break;
   }
 }
 
-
-uint16_t corMarcadorTFT(byte cor) {
-  if (cor == MARCA_VERMELHO) return displayTFT.color565(255, 55, 55);
-  if (cor == MARCA_VERDE) return displayTFT.color565(45, 230, 110);
-  if (cor == MARCA_AZUL) return displayTFT.color565(65, 145, 255);
-  return ST77XX_WHITE;
-}
-byte ultimaCorConteudo() {
-  byte cor=0;
-  for(uint16_t i=0;i<tamanhoConteudo;i++){
-    byte v=(byte)conteudoArquivo[i];
-    if(v>=MARCA_VERMELHO&&v<=MARCA_BRANCO) cor=(v==MARCA_BRANCO)?0:v;
+void drawFilesMenu(){
+  screen=FILES_MENU;
+  selected=constrain(selected,0,2);
+  drawStatusBar("BOX FILES");
+  const char* opts[]={"CRIAR NOVO ARQUIVO","MEUS ARQUIVOS","VOLTAR"};
+  for(int i=0;i<3;i++){
+    int y=29+i*27;
+    tft.fillRoundRect(5,y,150,22,4,i==selected?uiSelectFill:uiBg);
+    tft.drawRoundRect(5,y,150,22,4,i==selected?cyan:uiBorder);
+    tft.setTextColor(i==selected?cyan:uiText);
+    tft.setCursor(11,y+7);tft.print(opts[i]);
   }
-  return cor;
-}
-uint16_t contarCaracteresVisiveis() {
-  uint16_t total=0;
-  for(uint16_t i=0;i<tamanhoConteudo;i++){
-    byte v=(byte)conteudoArquivo[i];
-    if(v<MARCA_VERMELHO||v>MARCA_BRANCO) total++;
-  }
-  return total;
-}
-bool adicionarCaractereColorido(char c) {
-  if(tamanhoConteudo>=FILE_MAX_TEXT) return false;
-  byte anterior=ultimaCorConteudo();
-  byte marcador=corTextoAtual==0?MARCA_BRANCO:corTextoAtual;
-  if(anterior!=corTextoAtual){
-    conteudoArquivo[tamanhoConteudo++]=(char)marcador;
-  }
-  if(tamanhoConteudo>=FILE_MAX_TEXT){
-    if((byte)conteudoArquivo[tamanhoConteudo-1]==marcador) tamanhoConteudo--;
-    conteudoArquivo[tamanhoConteudo]='\0';
-    return false;
-  }
-  conteudoArquivo[tamanhoConteudo++]=c;
-  conteudoArquivo[tamanhoConteudo]='\0';
-  return true;
-}
-void desenharTrechoColorido(uint16_t inicioVisivel,uint16_t limite,int x,int y) {
-  byte cor=0,coluna=0,linhaAtual=0;
-  uint16_t visivel=0;
-  displayTFT.setTextSize(1);
-  displayTFT.setTextWrap(false);
-  for(uint16_t i=0;i<tamanhoConteudo&&visivel<inicioVisivel+limite;i++){
-    byte v=(byte)conteudoArquivo[i];
-    if(v>=MARCA_VERMELHO&&v<=MARCA_BRANCO){cor=(v==MARCA_BRANCO)?0:v;continue;}
-    if(visivel++<inicioVisivel) continue;
-    if(v=='\n'){coluna=0;linhaAtual++;continue;}
-    if(coluna>=18){coluna=0;linhaAtual++;}
-    if(linhaAtual>=4) break;
-    displayTFT.setTextColor(cor==0?ST77XX_WHITE:corMarcadorTFT(cor),ST77XX_BLACK);
-    displayTFT.setCursor(x+coluna*6,y+linhaAtual*17);
-    displayTFT.write((char)v);
-    coluna++;
-  }
+  tft.setTextColor((fsReady||nvsFilesReady)?ST7735_GREEN:ST7735_RED);
+  tft.setCursor(4,116);
+  if(fsReady){
+    tft.print("FLASH ");tft.print((unsigned long)(LittleFS.usedBytes()/1024));
+    tft.print("/");tft.print((unsigned long)(LittleFS.totalBytes()/1024));tft.print(" KB");
+  }else if(nvsFilesReady){
+    refreshFileList();
+    tft.print("FLASH NVS ");tft.print(fileCount);tft.print("/");tft.print(MAX_FILES);
+  }else tft.print("MEMORIA INDISPONIVEL");
 }
 
-void mostrarLeitorArquivo() {
-  tela = FILE_VIEW;
-  limpar();
-  texto(5, 5, 2, CYAN, nomeArquivoAtual);
-  linha(5, 23, 123, 23, GRAY);
-
-  uint16_t totalVisivel=contarCaracteresVisiveis();
-  uint16_t inicio=(uint16_t)paginaArquivo*72;
-  desenharTrechoColorido(inicio,72,5,29);
-  byte totalPaginas=(totalVisivel+71)/72;
-  if(totalPaginas==0) totalPaginas=1;
-  char paginaTexto[16];
-  snprintf_P(paginaTexto, sizeof(paginaTexto), PSTR("PAG %u/%u"), paginaArquivo + 1, totalPaginas);
-  texto(5, 99, 1, GRAY, paginaTexto);
-
-  const __FlashStringHelper *acao = F("VOLTAR");
-  if (acaoArquivo == 0) acao = F("EDITAR");
-  else if (acaoArquivo == 1) acao = F("RENOMEAR");
-  else if (acaoArquivo == 2) acao = F("APAGAR");
-  texto(5, 108, 1, CYAN, acao);
-  mostrarTela();
-}
-
-byte quantidadeTeclasQwerty(byte linhaTeclado) {
-  switch (linhaTeclado) {
-    case 0: return 10;
-    case 1: return 9;
-    case 2: return 8;
-    case 3: return 10;
-    default: return 0;
-  }
-}
-
-int inicioLinhaQwerty(byte linhaTeclado) {
-  if (linhaTeclado == 1) return 11;
-  if (linhaTeclado == 2) return 11;
-  return 5;
-}
-
-int centroTeclaQwerty(byte linhaTeclado, byte coluna) {
-  return inicioLinhaQwerty(linhaTeclado) + coluna * 12 + 5;
-}
-
-char lerTeclaQwerty(byte linhaTeclado, byte coluna) {
-  if (linhaTeclado >= TECLADO_LINHAS) return 0;
-  if (coluna >= quantidadeTeclasQwerty(linhaTeclado)) return 0;
-  if (linhaTeclado == 2 && coluna == 0) return 0; // Tecla de alternancia ABC/SIMBOLOS.
-  byte indice = (linhaTeclado == 2) ? coluna - 1 : coluna;
-  if (tecladoSimbolos) return (char)pgm_read_byte(&TECLADO_SIMBOLOS[linhaTeclado][indice]);
-  return (char)pgm_read_byte(&TECLADO_QWERTY[linhaTeclado][indice]);
-}
-
-byte colunaQwertyMaisProxima(byte linhaTeclado, int centroDesejado) {
-  byte total = quantidadeTeclasQwerty(linhaTeclado);
-  byte melhor = 0;
-  int menorDistancia = 32767;
-
-  for (byte c = 0; c < total; c++) {
-    int distancia = abs(centroTeclaQwerty(linhaTeclado, c) - centroDesejado);
-    if (distancia < menorDistancia) {
-      menorDistancia = distancia;
-      melhor = c;
-    }
-  }
-
-  return melhor;
-}
-
-byte acaoQwertyMaisProxima(int centroDesejado) {
-  const int centrosAcoes[TOTAL_ACOES_TECLADO] = {12, 38, 64, 90, 115};
-  byte melhor = 0;
-  int menorDistancia = 32767;
-
-  for (byte i = 0; i < TOTAL_ACOES_TECLADO; i++) {
-    int distancia = abs(centrosAcoes[i] - centroDesejado);
-    if (distancia < menorDistancia) {
-      menorDistancia = distancia;
-      melhor = i;
-    }
-  }
-
-  return melhor;
-}
-
-void desenharItemTeclado(byte row, byte col, bool ativo) {
-
-  if (row == TECLADO_LINHA_ACOES) {
-    const int posicoes[TOTAL_ACOES_TECLADO] = {1,26,52,78,104};
-    const int larguras[TOTAL_ACOES_TECLADO] = {23,24,24,24,23};
-    const char *rotulos[TOTAL_ACOES_TECLADO] = {"DEL","ESP","ENT","RGB","OK"};
-    int x=posicoes[col], largura=larguras[col];
-    retanguloArredondado(x,113,largura,12,2,CYAN);
-    uint16_t cor=ST77XX_BLACK;
-    desenharTextoTFT(x+2,116,1,cor,rotulos[col],false);
-    return;
-  }
-
-  if (row >= TECLADO_LINHAS || col >= quantidadeTeclasQwerty(row)) return;
-  int x = inicioLinhaQwerty(row) + col * 12;
-  int y = 55 + row * 13;
-
-  // Teclas sem preenchimento: somente a letra sobre o fundo preto.
-  // A tecla selecionada recebe uma moldura branca com cantos arredondados.
-  displayTFT.fillRoundRect(x, y, 10, 11, 2, ST77XX_BLACK);
-
-  if (row == 2 && col == 0) {
-    textoCentro(x + 5, y + 2, 1, WHITE, tecladoSimbolos ? F("A") : F("?"));
-  } else {
-    char etiqueta[2] = { lerTeclaQwerty(row, col), '\0' };
-    textoCentro(x + 5, y + 2, 1, WHITE, etiqueta);
-  }
-
-  if (ativo) {
-    displayTFT.drawRoundRect(x, y, 10, 11, 2, ST77XX_WHITE);
-  }
-}
-
-void mostrarEditorArquivo() {
-  tela = FILE_EDIT;
-  limpar();
-
-  texto(5, 4, 2, CYAN,
-        editandoNomeArquivo ? F("RENOMEAR") : F("EDITAR ARQUIVO"));
-
-  texto(5, 21, 1, GRAY, nomeArquivoAtual);
-
-  if(editandoNomeArquivo){
-    char trecho[19]; byte n=0;
-    while(n<18&&n<tamanhoNomeTemporario){trecho[n]=nomeTemporario[n];n++;}
-    trecho[n]='\0'; texto(5,34,1,WHITE,trecho);
-  }else desenharPreviewConteudo();
-  char contador[20];
-  if(editandoNomeArquivo) snprintf_P(contador,sizeof(contador),PSTR("%u/8 LETRAS"),tamanhoNomeTemporario);
-  else snprintf_P(contador,sizeof(contador),PSTR("%u/%u BYTES"),tamanhoConteudo,FILE_MAX_TEXT);
-  texto(5,46,1,YELLOW,contador);
-
-  for (byte row = 0; row < TECLADO_LINHAS; row++) {
-    for (byte col = 0; col < quantidadeTeclasQwerty(row); col++) {
-      desenharItemTeclado(row, col, (tecladoLinha == row && tecladoColuna == col));
-    }
-  }
-  for (byte col = 0; col < TOTAL_ACOES_TECLADO; col++) {
-    desenharItemTeclado(TECLADO_LINHA_ACOES, col, (tecladoLinha == TECLADO_LINHA_ACOES && tecladoColuna == col));
-  }
-
-  mostrarTela();
-}
-
-bool nomeArquivoEmUso(const char *nome, byte ignorarSlot) {
-  for (byte slot = 0; slot < FILE_TOTAL_SLOTS; slot++) {
-    if (slot == ignorarSlot || !arquivoExiste(slot)) continue;
-    char existente[FILE_NAME_SIZE + 1];
-    lerNomeArquivo(slot, existente);
-    if (strcmp(nome, existente) == 0) return true;
-  }
-  return false;
-}
-
-
-
-void desenharPreviewConteudo(){
-  displayTFT.fillRect(5,32,displayTFT.width()-10,12,ST77XX_BLACK);
-  uint16_t inicio=0,visivel=0;
-  for(uint16_t i=0;i<tamanhoConteudo;i++){
-    byte v=(byte)conteudoArquivo[i];
-    if(v>=MARCA_VERMELHO&&v<=MARCA_BRANCO) continue;
-    if(v=='\n') inicio=visivel+1;
-    visivel++;
-  }
-  uint16_t qtd=visivel-inicio;
-  uint16_t comeco=qtd>18?visivel-18:inicio;
-  desenharTrechoColorido(comeco,18,5,34);
-}
-
-// Atualiza somente a célula de pixels da nova letra no campo de pré-visualização.
-// Quando o texto ultrapassa 18 caracteres, a linha precisa rolar e é redesenhada.
-void atualizarPreviewAposDigitar(char caractere){
-  if(editandoNomeArquivo){
-    displayTFT.fillRect(5,32,displayTFT.width()-10,12,ST77XX_BLACK);
-    byte inicio=tamanhoNomeTemporario>18?tamanhoNomeTemporario-18:0;
-    char trecho[19]; byte n=0;
-    for(byte i=inicio;i<tamanhoNomeTemporario&&n<18;i++) trecho[n++]=nomeTemporario[i];
-    trecho[n]='\0'; texto(5,34,1,WHITE,trecho);
-  }else desenharPreviewConteudo();
-  displayTFT.fillRect(4,45,displayTFT.width()-8,10,ST77XX_BLACK);
-  char contador[20];
-  snprintf_P(contador,sizeof(contador),PSTR("%u/%u BYTES"),tamanhoConteudo,FILE_MAX_TEXT);
-  texto(5,46,1,YELLOW,contador);
-}
-
-void selecionarTeclaEditor() {
-  if (tecladoLinha == 2 && tecladoColuna == 0) {
-    tecladoSimbolos = !tecladoSimbolos;
-    somNavegacao();
-    mostrarEditorArquivo();
-    return;
-  }
-
-  if (tecladoLinha == TECLADO_LINHA_ACOES) {
-    if(tecladoColuna==ACAO_DEL){
-      if(editandoNomeArquivo){if(tamanhoNomeTemporario>0)nomeTemporario[--tamanhoNomeTemporario]='\0';}
-      else if(tamanhoConteudo>0){
-        tamanhoConteudo--;
-        byte removido=(byte)conteudoArquivo[tamanhoConteudo];
-        if(removido<MARCA_VERMELHO||removido>MARCA_BRANCO){
-          if(tamanhoConteudo>0){
-            byte ant=(byte)conteudoArquivo[tamanhoConteudo-1];
-            if(ant>=MARCA_VERMELHO&&ant<=MARCA_BRANCO)tamanhoConteudo--;
-          }
+void refreshFileList(){
+  fileCount=0;
+  if(fsReady){
+    File root=LittleFS.open("/");
+    if(root && root.isDirectory()){
+      File entry=root.openNextFile();
+      while(entry && fileCount<MAX_FILES){
+        if(!entry.isDirectory()){
+          fileNames[fileCount]=String(entry.name());
+          fileSizes[fileCount]=entry.size();
+          fileCount++;
         }
-        conteudoArquivo[tamanhoConteudo]='\0';
-        corTextoAtual=ultimaCorConteudo();
+        entry.close();
+        entry=root.openNextFile();
       }
-      // Atualiza somente a prévia e o contador; mantém o teclado intacto.
-      atualizarPreviewAposDigitar('\0'); return;
-    }
-    if(tecladoColuna==ACAO_ESPACO||tecladoColuna==ACAO_ENTER){
-      if(!editandoNomeArquivo){
-        char c=tecladoColuna==ACAO_ESPACO?' ':'\n';
-        adicionarCaractereColorido(c);
-        atualizarPreviewAposDigitar(c);
-      }
+      root.close();
       return;
     }
-    if(tecladoColuna==ACAO_RGB){
-      corTextoAtual=(corTextoAtual+1)%4;
-      desenharItemTeclado(TECLADO_LINHA_ACOES,ACAO_RGB,true);
-      return;
-    }
-
-    if (editandoNomeArquivo) {
-      if (tamanhoNomeTemporario == 0) return;
-
-      char novoNome[FILE_NAME_SIZE + 1];
-
-      for (byte i = 0; i < tamanhoNomeTemporario; i++) {
-        novoNome[i] = nomeTemporario[i];
-      }
-      strcpy(novoNome + tamanhoNomeTemporario, ".TXT");
-
-      if (nomeArquivoEmUso(novoNome, arquivoSlotAtual)) {
-        somErro();
-        limpar();
-        texto(8, 60, 1, CYAN, F("NOME JA EXISTE"));
-        mostrarTela();
-        delay(800);
-        mostrarEditorArquivo();
-        return;
-      }
-
-      escreverArquivo(
-        arquivoSlotAtual,
-        novoNome,
-        conteudoArquivo,
-        tamanhoConteudo
-      );
-      somSucesso();
-
-      editandoNomeArquivo = false;
-      carregarArquivo(arquivoSlotAtual);
-      mostrarLeitorArquivo();
-    } else {
-      escreverArquivo(
-        arquivoSlotAtual,
-        nomeArquivoAtual,
-        conteudoArquivo,
-        tamanhoConteudo
-      );
-      somSucesso();
-
-      carregarArquivo(arquivoSlotAtual);
-      paginaArquivo = 0;
-      acaoArquivo = 0;
-      mostrarLeitorArquivo();
-    }
-
-    return;
+    if(root) root.close();
+    fsReady=false; // se a montagem nao estiver utilizavel, tenta a reserva NVS
   }
-
-  char tecla = lerTeclaQwerty(tecladoLinha, tecladoColuna);
-  if (tecla == 0) return;
-
-  bool adicionou = false;
-  if (editandoNomeArquivo) {
-    if (tamanhoNomeTemporario < 8) {
-      nomeTemporario[tamanhoNomeTemporario++] = tecla;
-      nomeTemporario[tamanhoNomeTemporario] = '\0';
-      adicionou = true;
+  if(nvsFilesReady){
+    for(int i=0;i<MAX_FILES;i++){
+      String key="file"+String(i);
+      String name=boxPrefs.getString(key.c_str(), "");
+      if(name.length()>0){
+        fileNames[fileCount]=name;
+        fileSizes[fileCount]=0;
+        fileCount++;
+      }
     }
-  } else {
-    adicionou = adicionarCaractereColorido(tecla);
-  }
-
-  if (adicionou) {
-    // Não redesenha o teclado nem o editor inteiro: somente a nova letra.
-    atualizarPreviewAposDigitar(tecla);
   }
 }
 
-void executarAcaoLeitor() {
-  if (acaoArquivo == 0) {
-    editandoNomeArquivo = false;
-    corTextoAtual = ultimaCorConteudo();
-    tecladoColuna = 0;
-    tecladoLinha = 0;
-    mostrarEditorArquivo();
-  }
-  else if (acaoArquivo == 1) {
-    editandoNomeArquivo = true;
-    tamanhoNomeTemporario = 0;
-    for (byte i = 0; i < FILE_NAME_SIZE && nomeArquivoAtual[i] != '.' && nomeArquivoAtual[i] != '\0'; i++) {
-      if (tamanhoNomeTemporario < 8) nomeTemporario[tamanhoNomeTemporario++] = nomeArquivoAtual[i];
+void drawFileList(){
+  screen=FILE_LIST;
+  refreshFileList();
+  if(fileCount>0) selected=constrain(selected,0,fileCount-1); else selected=0;
+  drawStatusBar("MEUS ARQUIVOS");
+  if(!fsReady && !nvsFilesReady){
+    tft.setTextColor(ST7735_RED);tft.setCursor(8,48);tft.print("Memoria indisponivel");
+  }else if(fileCount==0){
+    tft.setTextColor(uiText);tft.setCursor(8,48);tft.print("Nenhum arquivo ainda");
+    tft.setCursor(8,64);tft.print("Crie um novo arquivo");
+  }else{
+    int start=max(0,min(selected-2,fileCount-4));
+    for(int i=start;i<min(fileCount,start+4);i++){
+      int y=27+(i-start)*19;
+      if(i==selected)tft.fillRoundRect(2,y-2,156,17,3,uiSelectFill);
+      String name=fileNames[i];
+      if(name.startsWith("/"))name=name.substring(1);
+      if(name.length()>18)name=name.substring(0,18);
+      tft.setTextColor(i==selected?cyan:uiText);
+      tft.setCursor(6,y+3);tft.print(name);
+      tft.setTextColor(uiText);tft.setCursor(126,y+3);
+      tft.print((unsigned int)fileSizes[i]);
     }
-    nomeTemporario[tamanhoNomeTemporario] = '\0';
-    tecladoColuna = 0;
-    tecladoLinha = 0;
-    mostrarEditorArquivo();
   }
-  else if (acaoArquivo == 2) {
-    apagarArquivo(arquivoSlotAtual);
-    somApagar();
-    atualizarListaArquivos();
-    if (selecionadoArquivo >= qtdArquivos + (temEspacoArquivo ? 1 : 0)) {
-      selecionadoArquivo = 0;
-    }
-    mostrarListaArquivos();
+  tft.setTextColor(cyan);tft.setCursor(3,118);
+  if(lastFileMessage.length()){
+    String msg=lastFileMessage;if(msg.length()>25)msg=msg.substring(0,25);tft.print(msg);
+  }else tft.print("SW: abrir   <- voltar");
+}
+
+void drawFileView(){
+  screen=FILE_VIEW;
+  drawStatusBar("ARQUIVO");
+  if(currentFileIndex<0 || currentFileIndex>=fileCount){drawFileList();return;}
+  String name=fileNames[currentFileIndex];
+  if(name.startsWith("/"))name=name.substring(1);
+  tft.setTextColor(cyan);tft.setCursor(4,25);if(name.length()>25)name=name.substring(0,25);tft.print(name);
+  tft.setTextColor(cyan);tft.setCursor(4,39);tft.print("Tamanho: ");tft.print((unsigned long)fileSizes[currentFileIndex]);tft.print(" bytes");
+  tft.setTextColor(uiText);
+  if(fsReady){
+    File f=LittleFS.open(fileNames[currentFileIndex],"r");
+    if(f){
+      if(f.size()==0){tft.setCursor(4,61);tft.print("Arquivo vazio");}
+      else{
+        int y=58;
+        while(f.available() && y<105){
+          String line=f.readStringUntil('\n');line.trim();
+          if(line.length()>24)line=line.substring(0,24);
+          tft.setCursor(4,y);tft.print(line);y+=12;
+        }
+      }
+      f.close();
+    }else{tft.setCursor(4,61);tft.print("Nao foi possivel abrir");}
+  }else if(nvsFilesReady){
+    tft.setCursor(4,61);tft.print("Arquivo vazio");
+    tft.setCursor(4,76);tft.print("Salvo na flash NVS");
+  }else{
+    tft.setCursor(4,61);tft.print("Memoria indisponivel");
   }
-  else {
-    mostrarListaArquivos();
+  tft.setTextColor(cyan);tft.setCursor(4,118);tft.print("SW: OPCOES  <- VOLTAR");
+}
+
+void drawFileActions(){
+  screen=FILE_ACTIONS;selected=fileActionSelected;
+  drawStatusBar("OPCOES DO ARQUIVO");
+  const char* opts[]={"EDITAR","RENOMEAR","APAGAR","VOLTAR"};
+  for(int i=0;i<4;i++){
+    int y=27+i*22;
+    tft.fillRoundRect(5,y,150,18,3,i==selected?uiSelectFill:uiPanel);
+    tft.drawRoundRect(5,y,150,18,3,i==selected?cyan:uiBorder);
+    tft.setTextColor(i==selected?cyan:uiText);
+    tft.setCursor(12,y+6);tft.print(opts[i]);
+  }
+  tft.setTextColor(cyan);tft.setCursor(4,118);tft.print("SW: selecionar");
+}
+
+void drawFileDeleteConfirm(){
+  screen=FILE_CONFIRM_DELETE;
+  drawStatusBar("CONFIRMAR EXCLUSAO");
+  tft.setTextColor(uiText);tft.setCursor(6,38);tft.print("Apagar este arquivo?");
+  String nm=fileNames[currentFileIndex];if(nm.startsWith("/"))nm=nm.substring(1);
+  if(nm.length()>24)nm=nm.substring(0,24);
+  tft.setTextColor(cyan);tft.setCursor(6,57);tft.print(nm);
+  const char* opts[]={"CANCELAR","APAGAR"};
+  for(int i=0;i<2;i++){
+    int x=5+i*78;
+    tft.fillRoundRect(x,86,72,23,3,i==selected?uiSelectFill:uiPanel);
+    tft.drawRoundRect(x,86,72,23,3,i==selected?cyan:uiBorder);
+    tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(x+7,94);tft.print(opts[i]);
   }
 }
 
+void renameCurrentFile(){
+  String base=fileName;base.trim();base.toUpperCase();String clean="";
+  for(size_t i=0;i<base.length();i++){char c=base[i];if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c==' ')clean+=c;}
+  if(clean.length()==0){lastFileMessage="NOME INVALIDO";fileActionSelected=1;drawFileActions();return;}
+  if(clean.length()>12)clean=clean.substring(0,12);
+  String oldPath=fileNames[currentFileIndex],newPath="/"+clean+".TXT";
+  uint8_t n=1;while(fsReady&&LittleFS.exists(newPath)&&newPath!=oldPath&&n<100)newPath="/"+clean+String(n++)+".TXT";
+  bool ok=false;
+  if(fsReady)ok=LittleFS.rename(oldPath,newPath);
+  else if(nvsFilesReady){
+    for(int i=0;i<MAX_FILES;i++){String k="file"+String(i);if(boxPrefs.getString(k.c_str(),"")==oldPath){ok=boxPrefs.putString(k.c_str(),newPath)>0;break;}}
+  }
+  lastFileMessage=ok?"RENOMEADO":"ERRO AO RENOMEAR";
+  refreshFileList();currentFileIndex=constrain(currentFileIndex,0,max(0,fileCount-1));selected=currentFileIndex;drawFileList();
+}
 
-bool pulando = false;
-bool gameOver = false;
+void deleteCurrentFile(){
+  String path=fileNames[currentFileIndex];bool ok=false;
+  if(fsReady)ok=LittleFS.remove(path);
+  else if(nvsFilesReady){
+    for(int i=0;i<MAX_FILES;i++){String k="file"+String(i);if(boxPrefs.getString(k.c_str(),"")==path){ok=boxPrefs.remove(k.c_str());break;}}
+  }
+  lastFileMessage=ok?"ARQUIVO APAGADO":"ERRO AO APAGAR";
+  refreshFileList();selected=min(currentFileIndex,max(0,fileCount-1));drawFileList();
+}
 
-unsigned long inicioPulo = 0;
-unsigned long inicioObstaculo = 0;
-unsigned long ultimaFrameDino = 0;
 
-int obstaculoX = 120;
-int pontos = 0;
-
-void selecionarConfig() {
-  switch (configSelecionada) {
-    case 0: mostrarAjusteFonte(); break;
-    case 1: mostrarAjusteRotacao(); break;
-    case 2: desligarBOX(); break;
-    case 3: reiniciarBOX(); break;
-    default: mostrarMenu(); break;
+void drawKeyboardScreen(bool fileMode, bool browserMode=false){
+  screen=fileMode?FILE_KEYBOARD:(browserMode?BROWSER_KEYBOARD:KEYBOARD);
+  drawStatusBar(fileMode?(fileKeyboardMode==1?"RENOMEAR ARQUIVO":"NOVO ARQUIVO"):(browserMode?"ENDERECO WEB":"SENHA WI-FI"));
+  tft.setTextColor(uiText);tft.setCursor(3,20);
+  String shown=fileMode?fileName:(browserMode?(browserHomeSelected==3?youtubeQuery:browserAddress):password);
+  if(!fileMode && !browserMode && !showPassword){shown="";for(size_t i=0;i<password.length();i++)shown+='*';}
+  if(shown.length()>24)shown=shown.substring(shown.length()-24);
+  tft.print(shown);
+  const char** rows=(keyboardPage==0)?keyRowsLetters:keyRowsNumbers;
+  for(int r=0;r<3;r++){
+    int len=rowLengths[r];
+    for(int c=0;c<len;c++){
+      int idx=0;for(int rr=0;rr<r;rr++)idx+=rowLengths[rr];idx+=c;
+      int x=11+c*(140/len),w=(140/len)-1,y=38+r*20;
+      bool sel=(keyboardIndex==idx);
+      tft.fillRoundRect(x,y,w,17,2,sel?uiSelectFill:uiPanel);
+      tft.drawRoundRect(x,y,w,17,2,sel?cyan:uiBorder);
+      tft.setTextColor(sel?cyan:uiText);tft.setCursor(x+max(0,(w-6)/2),y+5);tft.print(rows[r][c]);
+    }
+  }
+  const char* wifiActions[]={"123","ESP","APG","OK"};
+  const char* fileActions[]={"123","ESP","APG","OK"};
+  const char** actions=fileMode?fileActions:wifiActions;
+  for(int i=0;i<4;i++){
+    int x=2+i*39,y=100;bool sel=keyboardIndex==26+i;
+    tft.fillRoundRect(x,y,37,22,3,sel?uiSelectFill:uiPanel);
+    tft.drawRoundRect(x,y,37,22,3,sel?cyan:uiBorder);
+    tft.setTextColor(sel?cyan:uiText);tft.setCursor(x+5,y+8);tft.print(actions[i]);
   }
 }
 
-void atualizarNavegacao() {
-  if (millis() - ultimoMovimento < 110) return;
+void drawKeyboard(){drawKeyboardScreen(false);}
+void drawFileKeyboard(){drawKeyboardScreen(true);}
+void drawBrowserKeyboard(){drawKeyboardScreen(false,true);}
+void redrawCurrentKeyboard(){if(screen==FILE_KEYBOARD)drawFileKeyboard();else if(screen==BROWSER_KEYBOARD)drawBrowserKeyboard();else drawKeyboard();}
 
-  if (tela == FILE_EDIT) {
-    int dx = lerDirecaoX();
-    int dy = lerDirecaoY();
-    if (dx == 0 && dy == 0) return;
+void navigateKeyboard(int dir){
+  if(keyboardIndex<26){
+    int row=(keyboardIndex<10)?0:(keyboardIndex<19)?1:2;
+    int col=(row==0)?keyboardIndex:(row==1)?keyboardIndex-10:keyboardIndex-19;
+    if(dir==-1)col=max(0,col-1);
+    if(dir==1)col=min(rowLengths[row]-1,col+1);
+    if(dir==-2){if(row>0){row--;col=min(col,rowLengths[row]-1);}}
+    if(dir==2){
+      if(row<2){row++;col=min(col,rowLengths[row]-1);}
+      else{int action=(col*3+3)/6;keyboardIndex=26+constrain(action,0,3);redrawCurrentKeyboard();return;}
+    }
+    keyboardIndex=(row==0)?col:(row==1)?10+col:19+col;
+  }else{
+    int action=keyboardIndex-26;
+    if(dir==-1)action=max(0,action-1);
+    if(dir==1)action=min(3,action+1);
+    if(dir==-2){const int letterCols[]={0,2,4,6};keyboardIndex=19+letterCols[action];redrawCurrentKeyboard();return;}
+    if(dir==2){const int letterCols[]={0,2,4,6};keyboardIndex=19+letterCols[action];redrawCurrentKeyboard();return;}
+    keyboardIndex=26+action;
+  }
+  redrawCurrentKeyboard();
+}
 
-    byte linhaAnterior = tecladoLinha;
-    byte colunaAnterior = tecladoColuna;
+void createNewFile(){
+  if(!fsReady && !nvsFilesReady){lastFileMessage="FLASH INDISPONIVEL";selected=0;drawFilesMenu();return;}
+  String base=fileName;base.trim();base.toUpperCase();
+  String clean="";
+  for(size_t i=0;i<base.length();i++){
+    char c=base[i];
+    if((c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='_'||c=='-'||c==' ')clean+=c;
+  }
+  if(clean.length()==0){fileName="";drawFileKeyboard();return;}
+  if(clean.length()>12)clean=clean.substring(0,12);
 
-    if (tecladoLinha == TECLADO_LINHA_ACOES) {
-      if (dx != 0) {
-        int novaAcao = (int)tecladoColuna + dx;
-        if (novaAcao < 0) novaAcao = 0;
-        if (novaAcao >= TOTAL_ACOES_TECLADO) novaAcao = TOTAL_ACOES_TECLADO - 1;
-        tecladoColuna = novaAcao;
-      }
-
-      if (dy < 0) {
-        const int centrosAcoes[TOTAL_ACOES_TECLADO] = {12, 38, 64, 90, 115};
-        int centroAtual = centrosAcoes[tecladoColuna];
-        tecladoLinha = 3;
-        tecladoColuna = colunaQwertyMaisProxima(3, centroAtual);
-      }
-    } else {
-      if (dx != 0) {
-        int novaColuna = (int)tecladoColuna + dx;
-        int total = quantidadeTeclasQwerty(tecladoLinha);
-        if (novaColuna < 0) novaColuna = 0;
-        if (novaColuna >= total) novaColuna = total - 1;
-        tecladoColuna = novaColuna;
-      }
-
-      if (dy != 0) {
-        int centroAtual = centroTeclaQwerty(tecladoLinha, tecladoColuna);
-
-        if (dy < 0 && tecladoLinha > 0) {
-          tecladoLinha--;
-          tecladoColuna = colunaQwertyMaisProxima(tecladoLinha, centroAtual);
-        } else if (dy > 0 && tecladoLinha < 3) {
-          tecladoLinha++;
-          tecladoColuna = colunaQwertyMaisProxima(tecladoLinha, centroAtual);
-        } else if (dy > 0 && tecladoLinha == 3) {
-          tecladoLinha = TECLADO_LINHA_ACOES;
-          tecladoColuna = acaoQwertyMaisProxima(centroAtual);
+  String path="/"+clean+".TXT";
+  uint8_t suffix=1;
+  if(fsReady){
+    while(LittleFS.exists(path) && suffix<100){path="/"+clean+String(suffix++)+".TXT";}
+    File f=LittleFS.open(path,"w");
+    if(!f){lastFileMessage="ERRO AO CRIAR ARQUIVO";selected=0;drawFilesMenu();return;}
+    f.close();
+  }else{
+    // NVS guarda a lista de nomes; e uma alternativa compacta quando a
+    // particao LittleFS nao foi incluida no esquema da placa.
+    bool duplicate=true;
+    while(duplicate && suffix<100){
+      duplicate=false;
+      for(int i=0;i<MAX_FILES;i++){
+        String key="file"+String(i);
+        if(boxPrefs.getString(key.c_str(),"")==path){
+          duplicate=true;
+          path="/"+clean+String(suffix++)+".TXT";
+          break;
         }
       }
     }
-
-    ultimoMovimento = millis();
-    byte novaLinha = tecladoLinha;
-    byte novaColuna = tecladoColuna;
-    if (linhaAnterior != novaLinha || colunaAnterior != novaColuna) {
-      // Redesenha a tecla antiga como NÃO selecionada e a nova como selecionada.
-      // O estado global já contém a nova posição; por isso passamos o estado visual explicitamente.
-      desenharItemTeclado(linhaAnterior, colunaAnterior, false);
-      desenharItemTeclado(novaLinha, novaColuna, true);
+    int slot=-1;
+    for(int i=0;i<MAX_FILES;i++){
+      String key="file"+String(i);
+      if(boxPrefs.getString(key.c_str(),"").length()==0){slot=i;break;}
     }
-    return;
-  }
-
-  if (tela == FILE_LIST) {
-    int dy = lerDirecaoY();
-    if (dy == 0) return;
-
-    atualizarListaArquivos();
-    byte totalItens = qtdArquivos + (temEspacoArquivo ? 1 : 0) + 1;
-    byte anterior = selecionadoArquivo;
-    byte primeiroAnterior = (anterior >= 5) ? anterior - 4 : 0;
-
-    selecionadoArquivo = (selecionadoArquivo + totalItens + dy) % totalItens;
-    byte primeiroNovo = (selecionadoArquivo >= 5) ? selecionadoArquivo - 4 : 0;
-
-    ultimoMovimento = millis();
-    somNavegacao();
-
-    if (primeiroAnterior != primeiroNovo) {
-      // A janela visível mudou: reposiciona as linhas da lista.
-      mostrarListaArquivos();
-    } else {
-      // A janela não mudou: atualiza somente a linha antiga e a nova.
-      desenharItemListaArquivo(anterior, primeiroNovo);
-      desenharItemListaArquivo(selecionadoArquivo, primeiroNovo);
-      // O display ja esta ligado; nao reenviar DISPON durante redesenho parcial.
+    if(slot<0){lastFileMessage="LIMITE DE ARQUIVOS";selected=0;drawFilesMenu();return;}
+    String key="file"+String(slot);
+    if(boxPrefs.putString(key.c_str(),path)==0){
+      lastFileMessage="ERRO AO SALVAR NA FLASH";selected=0;drawFilesMenu();return;
     }
-    return;
   }
+  lastFileMessage="CRIADO: "+path.substring(1);
+  refreshFileList();selected=0;
+  for(int i=0;i<fileCount;i++)if(fileNames[i]==path){selected=i;break;}
+  drawFileList();
+}
 
-  if (tela == FILE_VIEW) {
-    int dx = lerDirecaoX();
-    int dy = lerDirecaoY();
-    if (dx == 0 && dy == 0) return;
-    bool paginaMudou = false;
-    if (dx != 0) acaoArquivo = (acaoArquivo + 4 + dx) % 4;
-    if (dy < 0 && paginaArquivo > 0) { paginaArquivo--; paginaMudou = true; }
-    if (dy > 0) {
-      byte totalPaginas = (contarCaracteresVisiveis() + 71) / 72;
-      if (totalPaginas == 0) totalPaginas = 1;
-      if (paginaArquivo + 1 < totalPaginas) { paginaArquivo++; paginaMudou = true; }
+void drawThemesScreen(){
+  screen=THEMES;
+  drawStatusBar("BOX THEMES");
+  const char* names[]={"CYAN","AMBER","PINK","MATRIX"};
+  const uint16_t accents[]={ST7735_CYAN,0xFD20,0xF81F,0x07E0};
+  for(int i=0;i<4;i++){
+    int x=6+(i%2)*76,y=28+(i/2)*35;
+    // Cada cartao apresenta uma amostra de fundo e destaque do tema.
+    uint16_t cardFill=(i==themeIndex)?tileColor:uiPanel;
+    tft.fillRoundRect(x,y,70,29,4,cardFill);
+    tft.drawRoundRect(x,y,70,29,4,i==selected?cyan:uiBorder);
+    tft.fillCircle(x+9,y+14,4,accents[i]);
+    tft.setTextColor((i==themeIndex)?cyan:uiText);
+    tft.setCursor(x+18,y+11);tft.print(names[i]);
+    if(themeIndex==i){tft.setTextColor(uiText);tft.setCursor(x+54,y+3);tft.print("*");}
+  }
+  tft.fillRoundRect(49,101,62,19,3,selected==4?uiSelectFill:uiPanel);
+  tft.drawRoundRect(49,101,62,19,3,selected==4?cyan:uiBorder);
+  tft.setTextColor(selected==4?cyan:uiText);tft.setCursor(61,107);tft.print("VOLTAR");
+  tft.setTextColor(cyan);tft.setCursor(3,119);tft.print("SW: aplicar tema");
+}
+
+void drawWifiMenu(){
+  screen=WIFI_MENU;drawStatusBar("CONTROL CENTER");
+  const char* opts[]={"WI-FI","REDES SALVAS","VOLTAR"};
+  for(int i=0;i<3;i++){
+    int y=28+i*29;
+    tft.drawRoundRect(14,y,132,23,5,i==selected?cyan:uiBorder);
+    tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(25,y+8);tft.print(opts[i]);
+  }
+  tft.setTextColor(cyan);tft.setCursor(4,116);tft.print(WiFi.status()==WL_CONNECTED?"Conectado":"Desconectado");
+}
+void loadSavedWifiList(){
+  savedWifiCount=0;
+  if(!nvsFilesReady)return;
+  for(int slot=0;slot<5;slot++){
+    String key="wss"+String(slot);
+    String ssid=boxPrefs.getString(key.c_str(),"");
+    if(ssid.length())savedWifiSSIDs[savedWifiCount++]=ssid;
+  }
+}
+void drawSavedWifiList(){
+  loadSavedWifiList();
+  screen=WIFI_SAVED;drawStatusBar("REDES SALVAS");
+  if(savedWifiCount==0){
+    tft.setTextColor(uiText);tft.setCursor(8,43);tft.print(nvsFilesReady?"Nenhuma rede salva":"NVS indisponivel");
+    tft.setTextColor(cyan);tft.setCursor(8,116);tft.print("<- voltar");return;
+  }
+  savedWifiSelected=constrain(savedWifiSelected,0,savedWifiCount-1);
+  for(int i=0;i<savedWifiCount;i++){
+    int y=25+i*18;
+    if(i==savedWifiSelected)tft.fillRoundRect(2,y-2,156,16,3,uiSelectFill);
+    tft.setTextColor(i==savedWifiSelected?cyan:uiText);tft.setCursor(7,y+2);
+    String name=savedWifiSSIDs[i];if(name.length()>23)name=name.substring(0,23);tft.print(name);
+  }
+  tft.setTextColor(cyan);tft.setCursor(3,118);tft.print("SW: conectar  <- voltar");
+}
+void saveWifiCredentials(const String& ssid,const String& pass){
+  if(!nvsFilesReady||ssid.length()==0)return;
+  int target=-1;
+  for(int slot=0;slot<5;slot++){
+    String key="wss"+String(slot);
+    if(boxPrefs.getString(key.c_str(),"")==ssid){target=slot;break;}
+  }
+  if(target<0){
+    for(int slot=0;slot<5;slot++){
+      String key="wss"+String(slot);
+      if(boxPrefs.getString(key.c_str(),"")==""){target=slot;break;}
     }
-    ultimoMovimento = millis();
-    if (paginaMudou) mostrarLeitorArquivo();
-    else if (dx != 0) atualizarBarraLeitorArquivo();
-    return;
   }
-
-  int direcao;
-  if (tela == AJUSTAR_FONTE || tela == AJUSTAR_ROTACAO) {
-    direcao = lerDirecaoX();
-    if (direcao == 0) return;
-  } else {
-    direcao = lerDirecao();
-    if (direcao == 0) return;
+  if(target<0)target=0; // overwrite oldest/first slot when storage is full
+  String ssidKey="wss"+String(target), passKey="wsp"+String(target);
+  boxPrefs.putString(ssidKey.c_str(),ssid);
+  boxPrefs.putString(passKey.c_str(),pass);
+  boxPrefs.putString("lastSSID",ssid);
+  boxPrefs.putString("lastPASS",pass);
+}
+void startSavedWiFiOnBoot(){
+  if(!autoReconnectEnabled || !nvsFilesReady)return;
+  String ssid=boxPrefs.getString("lastSSID","");
+  String pass=boxPrefs.getString("lastPASS","");
+  if(ssid.length()==0)return;
+  chosenSSID=ssid;password=pass;
+  lastAutoReconnectAttempt=millis();
+  WiFi.begin(chosenSSID.c_str(),password.c_str());
+}
+void serviceAutoReconnect(){
+  if(!autoReconnectEnabled || !nvsFilesReady || WiFi.status()==WL_CONNECTED || wifiConnecting)return;
+  if(millis()-lastAutoReconnectAttempt<autoReconnectInterval)return;
+  String ssid=boxPrefs.getString("lastSSID","");
+  String pass=boxPrefs.getString("lastPASS","");
+  if(ssid.length()==0)return;
+  chosenSSID=ssid;password=pass;
+  lastAutoReconnectAttempt=millis();
+  WiFi.begin(chosenSSID.c_str(),password.c_str());
+}
+void scanWifi(){
+  drawStatusBar("BUSCANDO WI-FI...");
+  tft.setTextColor(uiText);tft.setCursor(8,55);tft.print("Escaneando redes");
+  WiFi.mode(WIFI_STA);WiFi.disconnect(false,false);
+  int found=WiFi.scanNetworks(false,true);
+  networkCount=0;
+  for(int i=0;i<found&&networkCount<18;i++)networks[networkCount++]=WiFi.SSID(i);
+  WiFi.scanDelete();networkSelected=0;drawNetworkList();
+}
+void drawNetworkList(){
+  screen=WIFI_SCAN;drawStatusBar("REDES WI-FI");
+  if(networkCount==0){tft.setTextColor(uiText);tft.setCursor(10,40);tft.print("Nenhuma rede.");tft.setCursor(10,58);tft.print("SW: atualizar");}
+  else{
+    int start=max(0,min(networkSelected-3,networkCount-5));
+    for(int i=start;i<min(networkCount,start+5);i++){
+      int y=25+(i-start)*19;
+      if(i==networkSelected)tft.fillRoundRect(2,y-2,156,17,3,uiSelectFill);
+      tft.setTextColor(i==networkSelected?cyan:uiText);tft.setCursor(7,y+3);
+      String n=networks[i];if(n.length()>19)n=n.substring(0,19);tft.print(n);
+    }
   }
+  tft.setTextColor(cyan);tft.setCursor(3,118);tft.print("SW: escolher  <- voltar");
+}
 
-  ultimoMovimento = millis();
-  somNavegacao();
+void drawWifiStatus(const String& msg){
+  screen=WIFI_STATUS;drawStatusBar("WI-FI");
+  tft.setTextColor(uiText);tft.setCursor(8,45);tft.print(msg);
+  if(WiFi.status()==WL_CONNECTED){tft.setCursor(8,65);tft.print(WiFi.localIP());}
+  tft.setCursor(8,116);tft.print("SW: continuar");
+}
 
-  if (tela == MENU) {
-    byte anterior = selecionado;
-    selecionado = (selecionado + TOTAL_APPS + direcao) % TOTAL_APPS;
-
-    // Atualiza somente a opção que perdeu o foco e a que recebeu o foco.
-    desenharItemMenu(anterior);
-    desenharItemMenu(selecionado);
-    // Atualizacao parcial: nao reenviar DISPON ao controlador.
-  }
-  else if (tela == CONFIG) {
-    byte anterior = configSelecionada;
-    configSelecionada = (configSelecionada + TOTAL_CONFIG + direcao) % TOTAL_CONFIG;
-
-    // Atualiza somente a opção antiga e a nova.
-    desenharItemConfig(anterior);
-    desenharItemConfig(configSelecionada);
-    // Atualizacao parcial: nao reenviar DISPON ao controlador.
-  }
-  else if (tela == AJUSTAR_FONTE) {
-    if (direcao < 0 && tamanhoFonte > 1) tamanhoFonte--;
-    if (direcao > 0 && tamanhoFonte < 4) tamanhoFonte++;
-    salvarConfiguracoes();
-    mostrarAjusteFonte();
-  }
-  else if (tela == AJUSTAR_ROTACAO) {
-    rotacaoTela = (rotacaoTela + 4 + direcao) % 4;
-    displayTFT.setRotation(rotacaoTela);
-    salvarConfiguracoes();
-    mostrarAjusteRotacao();
+// ---------------- BOX BROWSER 1.0 ----------------
+void drawBrowserHome(){
+  screen=BROWSER_HOME;drawStatusBar("BOX BROWSER");
+  tft.setTextColor(uiText);tft.setCursor(5,24);tft.print("Endereco:");
+  tft.fillRoundRect(3,36,154,23,3,uiPanel);tft.drawRoundRect(3,36,154,23,3,cyan);
+  String shown=browserAddress;if(shown.length()>24)shown=shown.substring(shown.length()-24);
+  tft.setTextColor(uiText);tft.setCursor(7,44);tft.print(shown);
+  const char* opts[]={"EDITAR ENDERECO","IR / ABRIR","PESQUISAR","YOUTUBE","VOLTAR"};
+  for(int i=0;i<5;i++){
+    int y=61+i*12;
+    if(i==browserHomeSelected)tft.fillRoundRect(4,y-2,152,11,3,uiSelectFill);
+    tft.drawRoundRect(4,y-2,152,11,3,i==browserHomeSelected?cyan:uiBorder);
+    tft.setTextColor(i==browserHomeSelected?cyan:uiText);tft.setCursor(9,y);tft.print(opts[i]);
   }
 }
 
-void atualizarBotao() {
-  if (!botaoPressionado()) return;
+String urlEncode(String text){
+  String out="";const char *hex="0123456789ABCDEF";
+  for(size_t i=0;i<text.length();i++){uint8_t c=text[i];if((c>='a'&&c<='z')||(c>='A'&&c<='Z')||(c>='0'&&c<='9')||c=='-'||c=='_'||c=='.'||c=='~')out+=(char)c;else if(c==' ')out+="+";else{out+='%';out+=hex[c>>4];out+=hex[c&15];}}
+  return out;
+}
+String htmlToText(String html){
+  String out="";bool inTag=false;bool inScript=false;bool inStyle=false;String tag="";
+  for(size_t i=0;i<html.length()&&out.length()<3800;i++){
+    char c=html[i];
+    if(c=='<'){inTag=true;tag="";continue;}
+    if(inTag){if(c=='>'){String low=tag;low.toLowerCase();if(low.startsWith("script"))inScript=true;if(low.startsWith("/script"))inScript=false;if(low.startsWith("style"))inStyle=true;if(low.startsWith("/style"))inStyle=false;if(low.startsWith("br")||low.startsWith("/p")||low.startsWith("/div")||low.startsWith("/li")||low.startsWith("/h"))out+='\n';inTag=false;}else if(tag.length()<24)tag+=c;continue;}
+    if(inScript||inStyle)continue;
+    if(c=='&'){int semi=html.indexOf(';',i);if(semi>0&&semi-i<8){String ent=html.substring(i,semi+1);if(ent=="&amp;")out+='&';else if(ent=="&lt;")out+='<';else if(ent=="&gt;")out+='>';else if(ent=="&quot;")out+='"';else if(ent=="&#39;")out+='\'';else out+=' ';i=semi;continue;}}
+    if(c=='\r')continue;if(c=='\t')c=' ';if(c==' '&&out.length()&&out[out.length()-1]==' ')continue;out+=c;
+  }
+  out.replace("\n\n\n","\n\n");out.trim();return out;
+}
+void loadBrowserPage(bool searchMode){
+  if(WiFi.status()!=WL_CONNECTED){browserPageText="Wi-Fi desconectado. Conecte no CONTROL CENTER > WI-FI.";browserScroll=0;drawBrowserPage();return;}
+  String url=browserAddress;url.trim();
+  if(searchMode){url="https://html.duckduckgo.com/html/?q="+urlEncode(url);}
+  else if(!url.startsWith("http://")&&!url.startsWith("https://"))url="https://"+url;
+  browserAddress=url;
+  drawStatusBar("CARREGANDO WEB...");
+  tft.setTextColor(uiText);tft.setCursor(8,55);tft.print("Recebendo texto...");
+  WiFiClientSecure secureClient;secureClient.setInsecure();secureClient.setTimeout(7000);
+  HTTPClient http;http.setTimeout(9000);http.setFollowRedirects(HTTPC_STRICT_FOLLOW_REDIRECTS);
+  if(!http.begin(secureClient,url)){browserPageText="Falha ao iniciar conexao.";browserScroll=0;drawBrowserPage();return;}
+  http.addHeader("User-Agent","BOXBrowser/1.0 (ESP32)");
+  int code=http.GET();
+  if(code>0){String body=http.getString();browserPageText=htmlToText(body);if(browserPageText.length()==0)browserPageText="Pagina sem texto visivel ou formato nao suportado.";if(browserPageText.length()>3800)browserPageText=browserPageText.substring(0,3800);}
+  else browserPageText="Erro HTTP: "+http.errorToString(code)+". Tente outro endereco.";
+  http.end();browserScroll=0;drawBrowserPage();
+}
+void drawBrowserPage(){
+  screen=BROWSER_PAGE;drawStatusBar("BOX WEB / TEXTO");
+  tft.setTextColor(cyan);tft.setCursor(3,21);String addr=browserAddress;if(addr.length()>25)addr=addr.substring(addr.length()-25);tft.print(addr);
+  tft.drawFastHLine(2,31,156,uiBorder);
+  const int charsPerLine=21;const int lineHeight=10;int y=36;int line=0;String current="";
+  for(size_t i=0;i<browserPageText.length();i++){
+    char c=browserPageText[i];if(c=='\r')continue;
+    if(c=='\n'||current.length()>=charsPerLine){
+      if(line>=browserScroll&&y<=105){tft.setTextColor(uiText);tft.setCursor(2,y);tft.print(current);y+=lineHeight;}
+      line++;current="";if(c=='\n')continue;
+    }
+    current+=c;
+  }
+  if(current.length()&&line>=browserScroll&&y<=105){tft.setTextColor(uiText);tft.setCursor(2,y);tft.print(current);}
+  tft.setTextColor(cyan);tft.setCursor(3,118);tft.print("SW: menu  ^v: rolar");
+}
 
-  switch (tela) {
+// ---------- BOX BROWSER: pesquisa YouTube Data API v3 ----------
+void searchYouTube(){
+  youtubeQuery.trim(); // Mantem o texto digitado no teclado do modo YouTube
+  if(youtubeQuery.length()==0){browserPageText="Digite algo para pesquisar no YouTube.";drawBrowserPage();return;}
+  if(String(YOUTUBE_API_KEY)=="COLOQUE_SUA_API_KEY_AQUI" || strlen(YOUTUBE_API_KEY)<20){
+    browserPageText="Insira sua API Key no codigo e envie novamente.";browserAddress=youtubeQuery;drawBrowserPage();return;
+  }
+  if(WiFi.status()!=WL_CONNECTED){browserPageText="Wi-Fi desconectado. Conecte no Control Center.";drawBrowserPage();return;}
+  drawStatusBar("YOUTUBE: PESQUISANDO");tft.setTextColor(uiText);tft.setCursor(8,55);tft.print("Buscando videos...");
+  String url="https://www.googleapis.com/youtube/v3/search?part=snippet&type=video&maxResults=5&q="+urlEncode(youtubeQuery)+"&key="+String(YOUTUBE_API_KEY);
+  WiFiClientSecure client;client.setInsecure();client.setTimeout(12000);
+  HTTPClient http;http.setTimeout(15000);
+  youtubeCount=0;browserPageText="";
+  if(!http.begin(client,url)){browserPageText="Falha ao iniciar consulta YouTube.";drawBrowserPage();return;}
+  int code=http.GET();
+  if(code==200){
+    // Ler o corpo completo primeiro evita problemas com parsing direto do stream.
+    String response=http.getString();
+    DynamicJsonDocument doc(20000);
+    DeserializationError err=deserializeJson(doc,response);
+    if(!err){
+      JsonArray items=doc["items"].as<JsonArray>();
+      for(JsonObject item:items){
+        if(youtubeCount>=5)break;
+        String title=item["snippet"]["title"].as<String>();
+        String channel=item["snippet"]["channelTitle"].as<String>();
+        String videoId=item["id"]["videoId"].as<String>();
+        if(title.length()&&videoId.length()){
+          youtubeTitles[youtubeCount]=title;
+          youtubeChannels[youtubeCount]=channel;
+          youtubeIds[youtubeCount]=videoId;
+          youtubeCount++;
+        }
+      }
+      if(youtubeCount==0)browserPageText="JSON valido, mas sem videos. Confira a pesquisa.";
+    }else{
+      browserPageText="Erro JSON: "+String(err.c_str());
+      browserPageText+="\nBytes recebidos: "+String(response.length());
+      browserPageText+="\nInicio: ";
+      for(int i=0;i<min(70,(int)response.length());i++){
+        char c=response[i];if(c=='\n'||c=='\r')c=' ';
+        browserPageText+=c;
+      }
+    }
+  }else{
+    String response=http.getString();
+    browserPageText="Erro API: HTTP "+String(code);
+    if(code==403)browserPageText+="\nConfira chave, restricoes e quota.";
+    else if(code==400)browserPageText+="\nPesquisa ou requisicao invalida.";
+    else if(code<0)browserPageText+="\nFalha de conexao: "+http.errorToString(code);
+    if(response.indexOf("keyInvalid")>=0)browserPageText+="\nAPI Key invalida.";
+    int msgPos=response.indexOf("message");
+    if(msgPos>=0){browserPageText+="\n";browserPageText+=response.substring(msgPos,min((int)response.length(),msgPos+100));}
+  }
+  http.end();
+  if(youtubeCount>0){youtubeSelected=0;drawYouTubeResults();}
+  else {if(browserPageText.length()==0)browserPageText="Nenhum video encontrado.";browserAddress="https://www.youtube.com/results?search_query="+urlEncode(youtubeQuery);browserScroll=0;drawBrowserPage();}
+}
+void drawYouTubeResults(){
+  screen=YOUTUBE_RESULTS;drawStatusBar("YOUTUBE / RESULTADOS");
+  tft.setTextColor(cyan);tft.setCursor(3,20);tft.print("Busca: ");String q=youtubeQuery;if(q.length()>17)q=q.substring(0,17);tft.print(q);
+  for(int i=0;i<youtubeCount;i++){
+    int y=34+i*16;
+    if(i==youtubeSelected)tft.fillRoundRect(2,y-2,156,14,3,uiSelectFill);
+    tft.drawRoundRect(2,y-2,156,14,3,i==youtubeSelected?cyan:uiBorder);
+    tft.setTextColor(i==youtubeSelected?cyan:uiText);String title=youtubeTitles[i];if(title.length()>23)title=title.substring(0,23);tft.setCursor(5,y+2);tft.print(title);
+  }
+  tft.setTextColor(cyan);tft.setCursor(3,118);tft.print("SW: detalhes  <- voltar");
+}
+void drawYouTubeDetails(){
+  screen=YOUTUBE_DETAILS;drawStatusBar("VIDEO / DETALHES");
+  if(youtubeCount==0){tft.setTextColor(uiText);tft.setCursor(4,35);tft.print("Sem resultado.");}
+  else{
+    int y=24;String title=youtubeTitles[youtubeSelected];
+    tft.setTextColor(cyan);tft.setCursor(3,y);tft.print("TITULO:");y+=12;
+    for(int i=0;i<title.length()&&y<64;i+=21){String line=title.substring(i,min((int)title.length(),i+21));tft.setTextColor(uiText);tft.setCursor(3,y);tft.print(line);y+=10;}
+    String channel=youtubeChannels[youtubeSelected];if(channel.length()>23)channel=channel.substring(0,23);
+    tft.setTextColor(cyan);tft.setCursor(3,78);tft.print("CANAL:");tft.setTextColor(uiText);tft.setCursor(3,89);tft.print(channel);
+    tft.setTextColor(cyan);tft.setCursor(3,101);tft.print("ID:");tft.setTextColor(uiText);tft.setCursor(3,111);String id=youtubeIds[youtubeSelected];if(id.length()>19)id=id.substring(0,19);tft.print(id);
+  }
+  tft.setTextColor(cyan);tft.setCursor(3,122);tft.print("SW: voltar resultados");
+}
+
+void updateButton(){
+  // BES transmits SW as raw digitalRead: 0 pressed, 1 released.
+  bool pressed=(joySW==0);
+  unsigned long now=millis();
+  if(pressed!=buttonReadingPrevious){
+    buttonReadingPrevious=pressed;
+    lastButtonChange=now;
+  }
+  if(now-lastButtonChange>=debounceMs && pressed!=buttonStable){
+    buttonStable=pressed;
+    if(buttonStable) handleSelect(); // only on press edge
+  }
+}
+
+void handleJoystick(){
+  int dx=joyX-512, dy=joyY-512;
+  bool centered=(abs(dx)<deadzone && abs(dy)<deadzone);
+  if(centered){joystickArmed=true;return;}
+  if(!joystickArmed)return;
+  joystickArmed=false;
+
+  int dir;
+  if(abs(dx)>abs(dy))dir=(dx<0)?-1:1;
+  else dir=(dy<0)?-2:2;
+
+  switch(screen){
     case MENU:
-      abrirAplicativo();
-      break;
-    case CONFIG:
-      selecionarConfig();
-      break;
-    case AJUSTAR_FONTE:
-    case AJUSTAR_ROTACAO:
-      mostrarConfig();
-      break;
+      if(dir==-1)selected=(selected/4)*4+max(0,(selected%4)-1);
+      if(dir==1)selected=(selected/4)*4+min(3,(selected%4)+1);
+      if(dir==-2)selected=max(0,selected-4);
+      if(dir==2)selected=min((int)APP_COUNT-1,selected+4);
+      selected=constrain(selected,0,(int)APP_COUNT-1);drawMenu();break;
+
+    case WIFI_MENU:
+      if(dir==-2||dir==-1)selected=max(0,selected-1);else if(dir==2||dir==1)selected=min(2,selected+1);
+      drawWifiMenu();break;
+
+    case FILES_MENU:
+      if(dir==-2||dir==-1)selected=max(0,selected-1);
+      if(dir==2||dir==1)selected=min(2,selected+1);
+      drawFilesMenu();break;
+
     case FILE_LIST:
-      abrirArquivoSelecionado();
-      break;
+      if(dir==-2)selected=max(0,selected-1);
+      if(dir==2)selected=min(max(0,fileCount-1),selected+1);
+      if(dir==-1){selected=1;drawFilesMenu();break;}
+      drawFileList();break;
+
     case FILE_VIEW:
-      executarAcaoLeitor();
+      if(dir==-1||dir==-2){selected=currentFileIndex;drawFileList();}
+      else if(dir==1||dir==2){fileActionSelected=0;selected=0;drawFileActions();}
       break;
-    case FILE_EDIT:
-      selecionarTeclaEditor();
+
+    case FILE_ACTIONS:
+      if(dir==-2)selected=max(0,selected-1);
+      if(dir==2)selected=min(3,selected+1);
+      fileActionSelected=selected;drawFileActions();break;
+
+    case FILE_CONFIRM_DELETE:
+      if(dir==-1||dir==1)selected=1-selected;
+      drawFileDeleteConfirm();break;
+
+    case THEMES:
+      if(selected==4){
+        if(dir==-2)selected=2;
+        else if(dir==-1||dir==1)selected=4;
+      }else{
+        int row=selected/2,col=selected%2;
+        if(dir==-1)col=max(0,col-1);
+        if(dir==1)col=min(1,col+1);
+        if(dir==-2)row=max(0,row-1);
+        if(dir==2){if(row==0)row=1;else{selected=4;drawThemesScreen();break;}}
+        selected=row*2+col;
+      }
+      drawThemesScreen();break;
+
+    case WIFI_SAVED:
+      if(dir==-2&&savedWifiCount>0)savedWifiSelected=max(0,savedWifiSelected-1);
+      if(dir==2&&savedWifiCount>0)savedWifiSelected=min(savedWifiCount-1,savedWifiSelected+1);
+      if(dir==-1){selected=1;drawWifiMenu();break;}
+      drawSavedWifiList();break;
+
+    case WIFI_SCAN:
+      if(dir==-2)networkSelected=max(0,networkSelected-1);
+      if(dir==2)networkSelected=min(networkCount-1,networkSelected+1);
+      if(dir==-1){selected=0;drawWifiMenu();break;}
+      if(dir==1){scanWifi();break;}
+      drawNetworkList();break;
+
+    case KEYBOARD:
+    case FILE_KEYBOARD:
+    case BROWSER_KEYBOARD:
+      navigateKeyboard(dir);break;
+
+    case APP:
+      if(appSelected==6){if(dir==-1)drawAppScreen(6);else{selected=0;drawWifiMenu();}}
+      break;
+
+    case BROWSER_HOME:
+      if(dir==-2||dir==-1)browserHomeSelected=max(0,browserHomeSelected-1);
+      if(dir==2||dir==1)browserHomeSelected=min(4,browserHomeSelected+1);
+      drawBrowserHome();break;
+    case BROWSER_PAGE:
+      if(dir==-2)browserScroll=max(0,browserScroll-1);
+      if(dir==2)browserScroll=min(max(0,(int)(browserPageText.length()/21)-6),browserScroll+1);
+      if(dir==-1){browserHomeSelected=0;drawBrowserHome();break;}
+      drawBrowserPage();break;
+    case YOUTUBE_RESULTS:
+      if(dir==-2||dir==-1)youtubeSelected=max(0,youtubeSelected-1);
+      if(dir==2||dir==1)youtubeSelected=min(max(0,youtubeCount-1),youtubeSelected+1);
+      drawYouTubeResults();break;
+    case YOUTUBE_DETAILS:
+      if(dir==-1||dir==1||dir==-2||dir==2)drawYouTubeResults();break;
+    case WIFI_STATUS:break;
+  }
+}
+
+void handleSelect(){
+  switch(screen){
+    case MENU:
+      if(selected==0){selected=0;lastFileMessage="";drawFilesMenu();}
+      else if(selected==2){selected=0;drawThemesScreen();}
+      else if(selected==6){selected=0;drawWifiMenu();}
+      else if(selected==7){browserHomeSelected=0;drawBrowserHome();}
+      else drawAppScreen(selected);
+      break;
+
+    case APP:drawMenu();break;
+
+    case WIFI_MENU:
+      if(selected==0)scanWifi();
+      else if(selected==1){savedWifiSelected=0;drawSavedWifiList();}
+      else{selected=6;drawAppScreen(6);}
+      break;
+
+    case FILES_MENU:
+      if(selected==0){fileName="";fileKeyboardMode=0;keyboardPage=0;keyboardIndex=0;drawFileKeyboard();}
+      else if(selected==1){selected=0;lastFileMessage="";drawFileList();}
+      else{selected=0;drawMenu();}
+      break;
+
+    case FILE_LIST:
+      if(fileCount>0){currentFileIndex=selected;drawFileView();}
+      else{selected=0;drawFilesMenu();}
+      break;
+
+    case FILE_VIEW:
+      fileActionSelected=0;selected=0;drawFileActions();break;
+
+    case FILE_ACTIONS:
+      if(selected==0){selected=currentFileIndex;drawFileView();}
+      else if(selected==1){fileName="";fileKeyboardMode=1;keyboardPage=0;keyboardIndex=0;drawFileKeyboard();}
+      else if(selected==2){selected=0;drawFileDeleteConfirm();}
+      else{selected=currentFileIndex;drawFileList();}
+      break;
+
+    case FILE_CONFIRM_DELETE:
+      if(selected==1)deleteCurrentFile();else{fileActionSelected=2;selected=2;drawFileActions();}
+      break;
+
+    case THEMES:
+      if(selected==4){selected=2;drawMenu();}
+      else{
+        themeIndex=(uint8_t)selected;applyTheme(themeIndex);
+        boxPrefs.putUChar("theme",themeIndex);
+        drawThemesScreen();
+      }
+      break;
+
+    case WIFI_SCAN:
+      if(networkCount>0){chosenSSID=networks[networkSelected];password="";keyboardPage=0;keyboardIndex=0;drawKeyboard();}
+      else scanWifi();
+      break;
+    case WIFI_SAVED:
+      if(savedWifiCount>0){
+        chosenSSID=savedWifiSSIDs[savedWifiSelected];
+        String passKey="wsp";
+        int slotFound=-1;
+        for(int slot=0;slot<5;slot++){String ssidKey="wss"+String(slot);if(boxPrefs.getString(ssidKey.c_str(),"")==chosenSSID){slotFound=slot;break;}}
+        if(slotFound>=0){passKey+=String(slotFound);password=boxPrefs.getString(passKey.c_str(),"");connectWiFi();}
+        else drawSavedWifiList();
+      }else drawWifiMenu();
+      break;
+
+    case KEYBOARD:handleKeyboardSelect();break;
+    case FILE_KEYBOARD:handleKeyboardSelect();break;
+    case WIFI_STATUS:drawWifiMenu();break;
+    case BROWSER_HOME:
+      if(browserHomeSelected==0){keyboardPage=0;keyboardIndex=0;drawBrowserKeyboard();}
+      else if(browserHomeSelected==1)loadBrowserPage(false);
+      else if(browserHomeSelected==2)loadBrowserPage(true);
+      else if(browserHomeSelected==3){youtubeQuery="";browserAddress="";keyboardPage=0;keyboardIndex=0;drawBrowserKeyboard();}
+      else drawMenu();
+      break;
+    case BROWSER_KEYBOARD:handleKeyboardSelect();break;
+    case BROWSER_PAGE:browserHomeSelected=0;drawBrowserHome();break;
+    case YOUTUBE_RESULTS:drawYouTubeDetails();break;
+    case YOUTUBE_DETAILS:drawYouTubeResults();break;
+  }
+}
+
+void handleKeyboardSelect(){
+  bool fileMode=(screen==FILE_KEYBOARD);
+  bool browserMode=(screen==BROWSER_KEYBOARD);
+  if(keyboardIndex<26){
+    int idx=keyboardIndex;char ch;
+    const char** rows=(keyboardPage==0)?keyRowsLetters:keyRowsNumbers;
+    if(idx<10)ch=rows[0][idx];
+    else if(idx<19)ch=rows[1][idx-10];
+    else ch=rows[2][idx-19];
+    if(fileMode){
+      bool valid=(ch>='A'&&ch<='Z')||(ch>='0'&&ch<='9')||ch=='_'||ch=='-'||ch==' ';
+      if(valid&&fileName.length()<12)fileName+=ch;
+      drawFileKeyboard();
+    }else if(browserMode){
+      if(browserHomeSelected==3){if(youtubeQuery.length()<80)youtubeQuery+=ch;}
+      else if(browserAddress.length()<80)browserAddress+=ch;
+      drawBrowserKeyboard();
+    }else{
+      if(password.length()<63)password+=ch;
+      drawKeyboard();
+    }
+    return;
+  }
+  switch(keyboardIndex){
+    case 26:keyboardPage=1-keyboardPage;keyboardIndex=0;redrawCurrentKeyboard();break;
+    case 27:
+      if(fileMode){if(fileName.length()<12)fileName+=' ';drawFileKeyboard();}
+      else if(browserMode){if(browserHomeSelected==3){if(youtubeQuery.length()<80)youtubeQuery+=' ';}else if(browserAddress.length()<80)browserAddress+=' ';drawBrowserKeyboard();}
+      else{if(password.length()<63)password+=' ';drawKeyboard();}
+      break;
+    case 28:
+      if(fileMode){if(fileName.length())fileName.remove(fileName.length()-1);drawFileKeyboard();}
+      else if(browserMode){if(browserHomeSelected==3){if(youtubeQuery.length())youtubeQuery.remove(youtubeQuery.length()-1);}else if(browserAddress.length())browserAddress.remove(browserAddress.length()-1);drawBrowserKeyboard();}
+      else{if(password.length())password.remove(password.length()-1);drawKeyboard();}
+      break;
+    case 29:
+      if(fileMode){if(fileKeyboardMode==1)renameCurrentFile();else createNewFile();}
+      else if(browserMode){if(browserHomeSelected==3)searchYouTube();else loadBrowserPage(false);}else connectWiFi();
       break;
   }
 }
 
-
-
-
-
-void setup() {
-  wdt_disable();
-  pinMode(JOY_X, INPUT);
-  pinMode(JOY_Y, INPUT);
-  pinMode(JOY_SW, INPUT_PULLUP);
-  pinMode(TFT_CS, OUTPUT);
-  digitalWrite(TFT_CS, HIGH);
-  displayTFT.initR(INITR_BLACKTAB);
-  displayTFT.setRotation(3);
-  displayTFT.fillScreen(ST77XX_BLACK);
-  calibrarJoystick();
-  inicializarBoxFiles();
-  carregarConfiguracoes();
-  displayTFT.setRotation(rotacaoTela);
-  iniciado = true;
-  somInicializacao();
-  mostrarMenu();
-}
-
-
-void loop() {
-  if (!iniciado) return;
-  atualizarNavegacao();
-  atualizarBotao();
+void connectWiFi(){
+  wifiConnecting=true;
+  lastAutoReconnectAttempt=millis();
+  drawWifiStatus("Conectando...");
+  WiFi.begin(chosenSSID.c_str(),password.c_str());
+  unsigned long started=millis();
+  while(WiFi.status()!=WL_CONNECTED&&millis()-started<15000){delay(250);}
+  if(WiFi.status()==WL_CONNECTED){saveWifiCredentials(chosenSSID,password);drawWifiStatus("Conectado! Rede salva");}
+  else drawWifiStatus("Falha na conexao");
+  wifiConnecting=false;
+  lastAutoReconnectAttempt=millis();
 }
