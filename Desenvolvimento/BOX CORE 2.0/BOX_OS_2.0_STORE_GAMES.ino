@@ -304,61 +304,99 @@ void drawTile(int i){
 }
 
 void drawAppIcon(int i,int cx,int cy,uint16_t c){
-  // Icones desenhados em cores independentes do tema selecionado.
+  // Icones bitmap desenhados no estilo de emojis para a TFT ST7735.
+  // A fonte Adafruit_GFX nao renderiza emojis Unicode diretamente.
   switch(i){
-    case 0: // BOX FILES - pasta
-      tft.fillRoundRect(cx-9,cy-5,18,14,3,c);
-      tft.fillRoundRect(cx-7,cy-8,9,5,2,c);
-      tft.drawFastHLine(cx-6,cy+1,12,ST7735_WHITE);
+    case 0: // 📁 BOX FILES
+      tft.fillRoundRect(cx-9,cy-5,18,13,3,0xFDC0);
+      tft.fillRoundRect(cx-8,cy-8,10,5,2,0xFFE0);
+      tft.drawRoundRect(cx-9,cy-5,18,13,3,0xB5A0);
       break;
-    case 1: // NOTIFICACOES - sino
-      tft.fillCircle(cx,cy-1,6,c);
-      tft.fillRect(cx-6,cy+1,12,5,c);
-      tft.fillCircle(cx,cy+7,2,ST7735_WHITE);
-      tft.drawPixel(cx,cy-8,ST7735_WHITE);
+    case 1: // 🔔 NOTIFICACOES
+      tft.fillCircle(cx,cy-1,7,0xFFE0);
+      tft.fillRect(cx-6,cy,12,6,0xFFE0);
+      tft.fillCircle(cx,cy+7,2,0xFD20);
+      tft.drawPixel(cx,cy-9,ST7735_WHITE);
       break;
-    case 2: // THEMES - paleta
-      tft.fillCircle(cx,cy,8,c);
-      tft.fillCircle(cx-3,cy-3,2,uiBg);
-      tft.fillCircle(cx+3,cy-3,2,uiBg);
-      tft.fillCircle(cx-4,cy+3,2,uiBg);
-      tft.fillCircle(cx+3,cy+3,2,uiBg);
+    case 2: // 🎨 BOX THEMES
+      tft.fillCircle(cx,cy,8,0xF81F);
+      tft.fillCircle(cx-3,cy-3,2,0xFFE0);
+      tft.fillCircle(cx+3,cy-3,2,0x07FF);
+      tft.fillCircle(cx-4,cy+3,2,0x07E0);
+      tft.fillCircle(cx+3,cy+3,2,0xFD20);
       break;
-    case 3: // GAME CENTER - controle
-      tft.fillRoundRect(cx-10,cy-5,20,12,5,c);
+    case 3: // 🎮 GAME CENTER
+      tft.fillRoundRect(cx-10,cy-6,20,13,5,0xF81F);
       tft.drawFastHLine(cx-6,cy,6,ST7735_WHITE);
       tft.drawFastVLine(cx-3,cy-3,6,ST7735_WHITE);
-      tft.fillCircle(cx+5,cy-1,1,ST7735_WHITE);
-      tft.fillCircle(cx+7,cy+2,1,ST7735_WHITE);
+      tft.fillCircle(cx+5,cy-2,2,0xFFE0);
+      tft.fillCircle(cx+7,cy+2,2,0x07E0);
       break;
-    case 4: // SYSTEM INFO - informacao
-      tft.fillCircle(cx,cy,8,c);
-      tft.fillRect(cx-1,cy-1,2,6,ST7735_BLACK);
-      tft.fillCircle(cx,cy-4,1,ST7735_BLACK);
+    case 4: // 📊 SYSTEM INFO
+      tft.fillRoundRect(cx-9,cy-8,18,16,3,0x07FF);
+      tft.fillRect(cx-6,cy+2,3,4,ST7735_WHITE);
+      tft.fillRect(cx-1,cy-2,3,8,ST7735_WHITE);
+      tft.fillRect(cx+4,cy-6,3,12,ST7735_WHITE);
       break;
-    case 5: // STORE - sacola
-      tft.fillRoundRect(cx-7,cy-5,14,13,2,c);
-      tft.drawRoundRect(cx-4,cy-9,8,8,3,ST7735_WHITE);
-      tft.drawFastHLine(cx-4,cy+1,8,ST7735_WHITE);
+    case 5: // 🛒 BOX STORE
+      tft.fillRoundRect(cx-8,cy-5,16,13,3,0xFD20);
+      tft.drawRoundRect(cx-5,cy-9,10,9,4,ST7735_WHITE);
+      tft.fillCircle(cx-4,cy+9,2,0xC618);
+      tft.fillCircle(cx+5,cy+9,2,0xC618);
       break;
-    case 6: // CONTROL CENTER - engrenagem simplificada
-      tft.fillCircle(cx,cy,7,c);
-      tft.fillCircle(cx,cy,3,uiBg);
-      for(int a=0;a<8;a++){
-        float q=a*0.785398f;
-        tft.drawLine(cx+cos(q)*7,cy+sin(q)*7,cx+cos(q)*10,cy+sin(q)*10,c);
+    case 6: // ⚙️ CONTROL CENTER
+      tft.fillCircle(cx,cy,8,0x9CF3);
+      for(int k=0;k<8;k++){
+        float q=k*0.785398f;
+        tft.fillCircle(cx+(int)(cos(q)*8),cy+(int)(sin(q)*8),2,0x9CF3);
       }
+      tft.fillCircle(cx,cy,3,uiBg);
       break;
-    case 7: // BROWSER - globo
-      tft.fillCircle(cx,cy,8,c);
+    case 7: // 🌐 BOX BROWSER
+      tft.fillCircle(cx,cy,8,0x07FF);
       tft.drawCircle(cx,cy,8,ST7735_WHITE);
       tft.drawFastHLine(cx-7,cy,14,ST7735_WHITE);
-      tft.drawCircle(cx,cy,4,ST7735_WHITE);
+      tft.drawEllipse(cx,cy,4,8,ST7735_WHITE);
       tft.drawFastVLine(cx,cy-7,14,ST7735_WHITE);
       break;
   }
 }
 
+void drawGameEmoji(int id,int cx,int cy){
+  // Miniaturas coloridas no estilo dos emojis 🐍 🏓 🏃 👾.
+  switch(id){
+    case 0: // 🐍 Snake
+      tft.fillCircle(cx-4,cy+3,3,0x07E0);
+      tft.fillCircle(cx,cy,3,0x07E0);
+      tft.fillCircle(cx+4,cy-3,3,0x07E0);
+      tft.fillCircle(cx+7,cy-5,2,0x07E0);
+      tft.drawPixel(cx+8,cy-6,ST7735_WHITE);
+      break;
+    case 1: // 🏓 Pong
+      tft.fillCircle(cx-2,cy-1,6,0xFD20);
+      tft.drawCircle(cx-2,cy-1,6,ST7735_WHITE);
+      tft.drawLine(cx+2,cy+3,cx+8,cy+9,0xC618);
+      tft.fillCircle(cx+8,cy-6,2,ST7735_WHITE);
+      break;
+    case 2: // 🏃 Run
+      tft.fillCircle(cx+1,cy-7,3,0xFFE0);
+      tft.drawLine(cx,cy-3,cx-3,cy+3,0x07FF);
+      tft.drawLine(cx-2,cy, cx+5,cy+2,0x07FF);
+      tft.drawLine(cx-3,cy+3,cx-8,cy+8,0x07FF);
+      tft.drawLine(cx-2,cy+3,cx+5,cy+8,0x07FF);
+      tft.drawLine(cx-2,cy-1,cx-8,cy-3,0x07FF);
+      break;
+    case 3: // 👾 Space Invaders
+      tft.fillRect(cx-7,cy-5,14,10,0xF81F);
+      tft.fillRect(cx-10,cy-2,3,5,0xF81F);
+      tft.fillRect(cx+7,cy-2,3,5,0xF81F);
+      tft.fillRect(cx-5,cy+5,3,3,0xF81F);
+      tft.fillRect(cx+3,cy+5,3,3,0xF81F);
+      tft.fillRect(cx-4,cy-2,2,2,ST7735_WHITE);
+      tft.fillRect(cx+3,cy-2,2,2,ST7735_WHITE);
+      break;
+  }
+}
 void drawStatusBar(const char* title){
   tft.fillScreen(uiBg);tft.fillRect(0,0,160,18,dark);
   tft.setTextColor(cyan);tft.setTextSize(1);tft.setCursor(4,5);tft.print(title);
@@ -772,8 +810,9 @@ void drawStoreGameList(uint8_t mode){
     for(int i=0;i<storeListCount;i++){
       int id=storeListIds[i], y=29+i*20;
       bool installed=gameIsInstalled(id);
-      tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(5,y);
-      tft.print(i==selected?">":" ");tft.setCursor(16,y);tft.print(gameNames[id]);
+      drawGameEmoji(id,11,y+4);
+      tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(23,y);
+      tft.print(i==selected?">":" ");tft.setCursor(32,y);tft.print(gameNames[id]);
       tft.setTextColor(installed?ST7735_GREEN:0x8410);tft.setCursor(120,y);
       tft.print(installed?"OK":"NOVO");
     }
@@ -813,8 +852,10 @@ void drawGameCenter(){
   drawStatusBar("GAME CENTER");
   if(!storeListCount){tft.setTextColor(uiText);tft.setCursor(7,48);tft.print("NENHUM JOGO INSTALADO");}
   else for(int i=0;i<storeListCount;i++){
-    tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(5,31+i*20);
-    tft.print(i==selected?"> ":"  ");tft.print(gameNames[storeListIds[i]]);
+    int id=storeListIds[i], y=31+i*20;
+    drawGameEmoji(id,11,y+4);
+    tft.setTextColor(i==selected?cyan:uiText);tft.setCursor(23,y);
+    tft.print(i==selected?"> ":"  ");tft.print(gameNames[id]);
   }
   tft.setTextColor(cyan);tft.setCursor(4,117);tft.print("S1: VOLTAR");
 }
