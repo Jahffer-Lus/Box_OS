@@ -20,6 +20,23 @@ O **BOX OS** é um sistema embarcado desenvolvido para ESP32, com interface grá
 
 O projeto começou como uma experiência com Arduino e foi crescendo até se transformar em um sistema com identidade visual, aplicativos, jogos e planos para uma loja conectada.
 
+## 📥 Versões públicas
+
+### BOX OS 2.0 — ESP32 (Beta)
+
+A versão mais recente disponibilizada neste repositório para testes com ESP32.
+
+- [Abrir código BOX_OS_2.0_ESP32_BETA.ino](BOX_OS_2.0_ESP32_BETA.ino)
+- [Ver histórico de desenvolvimento](Desenvolvimento/BOX%20CORE%202.0/BOX_OS_2.0_STORE_GAMES.ino)
+
+> **Atenção:** esta publicação é uma versão beta. Alguns recursos, como a instalação real de aplicativos/jogos pela nuvem e a execução completa dos jogos, ainda precisam ser finalizados e testados no hardware. Faça backup do firmware atual antes de gravar.
+
+### BOX OS 1.6 — Arduino Uno
+
+Versão anterior, mantida para consulta e compatibilidade com o hardware antigo: [BOX_1.6 Keyboard-update.ino](BOX_1.6%20Keyboard-update.ino).
+
+---
+
 ## 🖥️ O sistema
 
 | Área | O que oferece |
