@@ -1179,7 +1179,7 @@ void handleNavigation(int dir){
     case WIFI_SAVED:
       if(dir==-2&&savedWifiCount>0)savedWifiSelected=max(0,savedWifiSelected-1);
       if(dir==2&&savedWifiCount>0)savedWifiSelected=min(savedWifiCount-1,savedWifiSelected+1);
-      if(dir==-1){selected=1;drawWifiMenu();break;}
+      if(dir==-1){selected=2;drawWifiMenu();break;}
       drawSavedWifiList();break;
 
     case WIFI_SCAN:
