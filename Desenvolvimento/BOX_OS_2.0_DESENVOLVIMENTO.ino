@@ -129,6 +129,9 @@ void drawTile(int index);
 void drawAppIcon(int index,int cx,int cy,uint16_t color);
 void handleNavigation(int dir);
 void handleKeypad();
+void handleSerialKeyboard();
+void processSerialCommand(String command);
+void appendSerialText(String value);
 void handleBack();
 void drawAppScreen(int app);
 void drawWifiMenu();
@@ -212,6 +215,7 @@ void setup(){
 void loop(){
   serviceAutoReconnect();
   handleKeypad();
+  handleSerialKeyboard();
 }
 
 void handleKeypad(){
@@ -229,6 +233,80 @@ void handleKeypad(){
     case '7': handleNavigation(2); break;      // S7 - BAIXO
     case 'A': handleNavigation(-1); break;     // S10 - ESQUERDA
     default: break; // Demais botoes reservados para futuras funcoes.
+  }
+}
+
+// BOX SERIAL KEYBOARD: comandos recebidos pelo USB/Serial.
+// Protocolo: BOXKEY:UP|DOWN|LEFT|RIGHT|ENTER|BACK e BOXTEXT:<texto>
+String boxSerialBuffer="";
+
+void handleSerialKeyboard(){
+  while(Serial.available()>0){
+    char c=(char)Serial.read();
+    if(c=='\\r') continue;
+    if(c=='\\n'){
+      if(boxSerialBuffer.length()>0) processSerialCommand(boxSerialBuffer);
+      boxSerialBuffer="";
+    }else if(boxSerialBuffer.length()<220){
+      boxSerialBuffer+=c;
+    }else{
+      boxSerialBuffer="";
+    }
+  }
+}
+
+void processSerialCommand(String command){
+  if(command.startsWith("BOXKEY:")){
+    String key=command.substring(7);
+    key.trim();
+    if(key=="UP") handleNavigation(-2);
+    else if(key=="DOWN") handleNavigation(2);
+    else if(key=="LEFT") handleNavigation(-1);
+    else if(key=="RIGHT") handleNavigation(1);
+    else if(key=="ENTER") handleSelect();
+    else if(key=="BACK") handleBack();
+    return;
+  }
+  if(command.startsWith("BOXTEXT:")){
+    appendSerialText(command.substring(8));
+  }
+}
+
+void appendSerialText(String value){
+  bool changed=false;
+  for(unsigned int i=0;i<value.length();i++){
+    char c=value[i];
+    if(c<32 || c>126) continue;
+    switch(screen){
+      case ACCOUNT_EMAIL:
+        if(accountEmail.length()<63){accountEmail+=c;changed=true;}
+        break;
+      case ACCOUNT_PASSWORD:
+        if(accountPassword.length()<128){accountPassword+=c;changed=true;}
+        break;
+      case BROWSER_KEYBOARD:
+        if(browserAddress.length()<80){browserAddress+=c;changed=true;}
+        break;
+      case FILE_KEYBOARD:
+        if(fileName.length()<12 && (isalnum((unsigned char)c)||c=='_'||c=='-'||c==' ')){
+          fileName+=c;changed=true;
+        }
+        break;
+      case KEYBOARD:
+        if(password.length()<63){password+=c;changed=true;}
+        break;
+      default:
+        break;
+    }
+  }
+  if(!changed) return;
+  switch(screen){
+    case ACCOUNT_EMAIL: drawAccountEmailKeyboard(); break;
+    case ACCOUNT_PASSWORD: drawAccountPasswordKeyboard(); break;
+    case BROWSER_KEYBOARD: drawBrowserKeyboard(); break;
+    case FILE_KEYBOARD: drawFileKeyboard(); break;
+    case KEYBOARD: drawKeyboard(); break;
+    default: break;
   }
 }
 
