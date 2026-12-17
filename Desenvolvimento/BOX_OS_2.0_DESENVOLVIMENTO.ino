@@ -1361,6 +1361,8 @@ void handleSelect(){
 
     case KEYBOARD:handleKeyboardSelect();break;
     case FILE_KEYBOARD:handleKeyboardSelect();break;
+    case ACCOUNT_EMAIL:handleKeyboardSelect();break;
+    case ACCOUNT_PASSWORD:handleKeyboardSelect();break;
     case WIFI_STATUS:drawWifiMenu();break;
     case BROWSER_HOME:
       if(browserHomeSelected==0){keyboardPage=0;keyboardIndex=0;drawBrowserKeyboard();}
