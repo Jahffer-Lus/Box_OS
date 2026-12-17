@@ -1195,6 +1195,7 @@ void handleNavigation(int dir){
     case KEYBOARD:
     case FILE_KEYBOARD:
     case BROWSER_KEYBOARD:
+    case ACCOUNT_EMAIL:
       navigateKeyboard(dir);break;
 
     case APP:
