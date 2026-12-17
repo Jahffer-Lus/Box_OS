@@ -83,6 +83,7 @@ int networkCount=0, networkSelected=0;
 String chosenSSID="", password="";
 String accountEmail="";
 String accountPassword="";
+bool accountPasswordUpper=false;
 bool showPassword=false, wifiConnecting=false;
 bool autoReconnectEnabled=true;
 unsigned long lastAutoReconnectAttempt=0;
@@ -647,7 +648,7 @@ void deleteCurrentFile(){
 
 void drawKeyboardScreen(bool fileMode, bool browserMode=false, bool accountMode=false, bool accountPasswordMode=false){
   screen=fileMode?FILE_KEYBOARD:(browserMode?BROWSER_KEYBOARD:(accountPasswordMode?ACCOUNT_PASSWORD:(accountMode?ACCOUNT_EMAIL:KEYBOARD)));
-  drawStatusBar(fileMode?(fileKeyboardMode==1?"RENOMEAR ARQUIVO":"NOVO ARQUIVO"):(browserMode?"ENDERECO WEB":(accountPasswordMode?"BOX ACCOUNT / SENHA":(accountMode?"BOX ACCOUNT / EMAIL":"SENHA WI-FI")));
+  drawStatusBar(fileMode?(fileKeyboardMode==1?"RENOMEAR ARQUIVO":"NOVO ARQUIVO"):(browserMode?"ENDERECO WEB":(accountPasswordMode?"BOX ACCOUNT / SENHA":(accountMode?"BOX ACCOUNT / EMAIL":"SENHA WI-FI"))));
   tft.setTextColor(uiText);tft.setCursor(3,20);
   String shown=fileMode?fileName:(browserMode?browserAddress:(accountPasswordMode?accountPassword:(accountMode?accountEmail:password)));
   if(accountPasswordMode){shown="";for(size_t i=0;i<accountPassword.length();i++)shown+='*';}
@@ -668,7 +669,8 @@ void drawKeyboardScreen(bool fileMode, bool browserMode=false, bool accountMode=
   }
   const char* wifiActions[]={"123","ESP","APG","OK"};
   const char* fileActions[]={"123","ESP","APG","OK"};
-  const char** actions=fileMode?fileActions:wifiActions;
+  const char* accountActions[]={"123","Aa","APG","OK"};
+  const char** actions=accountPasswordMode?accountActions:(fileMode?fileActions:wifiActions);
   for(int i=0;i<4;i++){
     int x=2+i*39,y=100;bool sel=keyboardIndex==26+i;
     tft.fillRoundRect(x,y,37,22,3,sel?uiSelectFill:uiPanel);
@@ -1396,6 +1398,7 @@ void handleKeyboardSelect(){
       if(accountEmail.length()<63){if(keyboardPage==0)ch=tolower(ch);accountEmail+=ch;}
       drawAccountEmailKeyboard();
     }else if(accountPasswordMode){
+      if(keyboardPage==0 && !accountPasswordUpper)ch=tolower(ch);
       if(accountPassword.length()<128)accountPassword+=ch;
       drawAccountPasswordKeyboard();
     }else{
@@ -1410,7 +1413,7 @@ void handleKeyboardSelect(){
       if(fileMode){if(fileName.length()<12)fileName+=' ';drawFileKeyboard();}
       else if(browserMode){if(browserAddress.length()<80)browserAddress+=' ';drawBrowserKeyboard();}
       else if(accountMode){if(accountEmail.length()<63)accountEmail+=' ';drawAccountEmailKeyboard();}
-      else if(accountPasswordMode){if(accountPassword.length()<128)accountPassword+=' ';drawAccountPasswordKeyboard();}
+      else if(accountPasswordMode){accountPasswordUpper=!accountPasswordUpper;drawAccountPasswordKeyboard();}
       else{if(password.length()<63)password+=' ';drawKeyboard();}
       break;
     case 28:
@@ -1423,7 +1426,7 @@ void handleKeyboardSelect(){
     case 29:
       if(fileMode){if(fileKeyboardMode==1)renameCurrentFile();else createNewFile();}
       else if(browserMode){if(browserHomeSelected==3)searchYouTube();else loadBrowserPage(false);}
-      else if(accountMode){accountEmail.trim();accountPassword="";keyboardPage=0;keyboardIndex=0;drawAccountPasswordKeyboard();}
+      else if(accountMode){accountEmail.trim();accountPassword="";accountPasswordUpper=false;keyboardPage=0;keyboardIndex=0;drawAccountPasswordKeyboard();}
       else if(accountPasswordMode){drawStatusBar("PEDIDO DE LOGIN");tft.setTextColor(uiText);tft.setCursor(4,40);tft.print("Senha informada");tft.setTextColor(cyan);tft.setCursor(4,78);tft.print("Proxima etapa: BOX CLOUD");tft.setCursor(4,112);tft.print("S1 para voltar");}
       else connectWiFi();
       break;
