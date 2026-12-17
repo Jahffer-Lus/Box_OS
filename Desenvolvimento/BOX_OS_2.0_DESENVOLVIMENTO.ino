@@ -265,6 +265,13 @@ void processSerialCommand(String command){
     else if(key=="RIGHT") handleNavigation(1);
     else if(key=="ENTER") handleSelect();
     else if(key=="BACK") handleBack();
+    else if(key=="BACKSPACE"){
+      if(screen==ACCOUNT_EMAIL && accountEmail.length()){accountEmail.remove(accountEmail.length()-1);drawAccountEmailKeyboard();}
+      else if(screen==ACCOUNT_PASSWORD && accountPassword.length()){accountPassword.remove(accountPassword.length()-1);drawAccountPasswordKeyboard();}
+      else if(screen==BROWSER_KEYBOARD && browserAddress.length()){browserAddress.remove(browserAddress.length()-1);drawBrowserKeyboard();}
+      else if(screen==FILE_KEYBOARD && fileName.length()){fileName.remove(fileName.length()-1);drawFileKeyboard();}
+      else if(screen==KEYBOARD && password.length()){password.remove(password.length()-1);drawKeyboard();}
+    }
     return;
   }
   if(command.startsWith("BOXTEXT:")){
