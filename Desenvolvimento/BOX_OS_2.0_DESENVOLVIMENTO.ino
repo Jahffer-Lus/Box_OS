@@ -83,6 +83,8 @@ int networkCount=0, networkSelected=0;
 String chosenSSID="", password="";
 String accountEmail="";
 String accountPassword="";
+String accountSessionToken="";
+Preferences accountPrefs;
 bool accountPasswordUpper=false;
 bool showPassword=false, wifiConnecting=false;
 bool autoReconnectEnabled=true;
@@ -147,6 +149,7 @@ void drawKeyboard();
 void drawWifiStatus(const String& msg);
 void handleSelect();
 void handleKeyboardSelect();
+void loginBoxAccount();
 void connectWiFi();
 void startSavedWiFiOnBoot();
 void serviceAutoReconnect();
@@ -196,6 +199,8 @@ void setup(){
   // NVS e a memoria flash nao-volatil usada tambem para guardar o tema.
   // O BOX FILES pode usar essa mesma memoria como alternativa ao LittleFS.
   nvsFilesReady=boxPrefs.begin("boxcore", false);
+  accountPrefs.begin("boxacct", false);
+  accountSessionToken=accountPrefs.getString("token", "");
   themeIndex=nvsFilesReady?boxPrefs.getUChar("theme", 0):0;
   if(themeIndex>3) themeIndex=0;
   applyTheme(themeIndex);
@@ -1514,9 +1519,86 @@ void handleKeyboardSelect(){
       if(fileMode){if(fileKeyboardMode==1)renameCurrentFile();else createNewFile();}
       else if(browserMode){if(browserHomeSelected==3)searchYouTube();else loadBrowserPage(false);}
       else if(accountMode){accountEmail.trim();accountPassword="";accountPasswordUpper=false;keyboardPage=0;keyboardIndex=0;drawAccountPasswordKeyboard();}
-      else if(accountPasswordMode){drawStatusBar("PEDIDO DE LOGIN");tft.setTextColor(uiText);tft.setCursor(4,40);tft.print("Senha informada");tft.setTextColor(cyan);tft.setCursor(4,78);tft.print("Proxima etapa: BOX CLOUD");tft.setCursor(4,112);tft.print("S1 para voltar");}
+      else if(accountPasswordMode){loginBoxAccount();}
       else connectWiFi();
       break;
+  }
+}
+
+
+void loginBoxAccount(){
+  if(WiFi.status()!=WL_CONNECTED){
+    drawStatusBar("BOX ACCOUNT");
+    tft.setTextColor(ST7735_RED);tft.setCursor(5,42);tft.print("Wi-Fi desconectado");
+    tft.setTextColor(uiText);tft.setCursor(5,62);tft.print("Conecte a internet");
+    tft.setCursor(5,82);tft.print("e tente novamente.");
+    tft.setTextColor(cyan);tft.setCursor(5,116);tft.print("S1 para voltar");
+    return;
+  }
+  drawStatusBar("ENTRANDO NA CONTA");
+  tft.setTextColor(uiText);tft.setCursor(5,48);tft.print("Conectando ao");
+  tft.setCursor(5,62);tft.print("BOX CLOUD...");
+  WiFiClientSecure client;
+  client.setInsecure();
+  client.setTimeout(15000);
+  HTTPClient http;
+  http.setTimeout(18000);
+  const char* responseHeaders[]={"Set-Cookie"};
+  if(!http.begin(client,"https://long-band-240c.jahfferlus12.workers.dev/api/account/login")){
+    drawStatusBar("ERRO DE CONEXAO");
+    tft.setTextColor(ST7735_RED);tft.setCursor(5,52);tft.print("Nao foi possivel");
+    tft.setCursor(5,66);tft.print("iniciar o login.");
+    tft.setTextColor(cyan);tft.setCursor(5,116);tft.print("S1 para voltar");
+    return;
+  }
+  http.collectHeaders(responseHeaders,1);
+  http.addHeader("Content-Type","application/json");
+  http.addHeader("User-Agent","BOX OS 2.0 ESP32");
+  DynamicJsonDocument requestDoc(512);
+  requestDoc["email"]=accountEmail;
+  requestDoc["password"]=accountPassword;
+  String requestBody;
+  serializeJson(requestDoc,requestBody);
+  int code=http.POST(requestBody);
+  String response=http.getString();
+  String cookie=http.header("Set-Cookie");
+  http.end();
+
+  DynamicJsonDocument responseDoc(2048);
+  DeserializationError parseError=deserializeJson(responseDoc,response);
+  bool success=(code==200 && !parseError && responseDoc["ok"]==true);
+  if(success){
+    int start=cookie.indexOf("box_session=");
+    if(start>=0){
+      start+=12;
+      int finish=cookie.indexOf(';',start);
+      if(finish<0)finish=cookie.length();
+      accountSessionToken=cookie.substring(start,finish);
+      accountPrefs.putString("token",accountSessionToken);
+    }
+    accountPassword="";
+    drawStatusBar("BOX ACCOUNT");
+    tft.setTextColor(ST7735_GREEN);tft.setCursor(5,42);tft.print("LOGIN REALIZADO!");
+    tft.setTextColor(uiText);tft.setCursor(5,62);tft.print("Conta conectada:");
+    String email=responseDoc["user"]["email"]|accountEmail;
+    if(email.length()>24)email=email.substring(0,24);
+    tft.setTextColor(cyan);tft.setCursor(5,78);tft.print(email);
+    tft.setTextColor(uiText);tft.setCursor(5,98);tft.print("BOX CLOUD conectado");
+    tft.setTextColor(cyan);tft.setCursor(5,118);tft.print("S1 para voltar");
+  }else{
+    String errorMessage="Falha no login.";
+    if(!parseError && responseDoc["error"].is<const char*>())errorMessage=responseDoc["error"].as<String>();
+    else if(code>0)errorMessage="Erro HTTP "+String(code);
+    else errorMessage="Sem resposta do servidor";
+    accountPassword="";
+    drawStatusBar("LOGIN NAO REALIZADO");
+    tft.setTextColor(ST7735_RED);tft.setCursor(4,43);tft.print("Confira Gmail e");
+    tft.setCursor(4,57);tft.print("senha e tente de");
+    tft.setCursor(4,71);tft.print("novo.");
+    tft.setTextColor(cyan);tft.setCursor(4,96);
+    if(errorMessage.length()>24)errorMessage=errorMessage.substring(0,24);
+    tft.print(errorMessage);
+    tft.setCursor(4,118);tft.print("S1 para voltar");
   }
 }
 
