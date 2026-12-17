@@ -53,7 +53,7 @@ const char* apps[] = {"BOX FILES","NOTIFICACOES","BOX THEMES","GAME CENTER","SYS
 const char* labels[] = {"FILES","NOTICE","THEMES","GAMES","INFO","STORE","CONTROL","WEB"};
 const uint8_t APP_COUNT = 8;
 
-enum Screen { MENU, APP, WIFI_MENU, WIFI_SCAN, WIFI_SAVED, KEYBOARD, WIFI_STATUS,
+enum Screen { MENU, APP, WIFI_MENU, ACCOUNT_MENU, WIFI_SCAN, WIFI_SAVED, KEYBOARD, WIFI_STATUS,
               FILES_MENU, FILE_LIST, FILE_VIEW, FILE_ACTIONS, FILE_CONFIRM_DELETE, FILE_KEYBOARD, THEMES, STORE,
               STORE_CATALOG, STORE_GAME_ACTIONS, STORE_GAME_INFO, STORE_INSTALLED, STORE_UPDATES,
               GAME_CENTER, BROWSER_HOME, BROWSER_KEYBOARD, BROWSER_PAGE, YOUTUBE_RESULTS, YOUTUBE_DETAILS };
@@ -129,6 +129,7 @@ void handleKeypad();
 void handleBack();
 void drawAppScreen(int app);
 void drawWifiMenu();
+void drawAccountMenu();
 void scanWifi();
 void drawSavedWifiList();
 void loadSavedWifiList();
@@ -862,13 +863,22 @@ void drawGameCenter(){
 
 void drawWifiMenu(){
   screen=WIFI_MENU;
-  const char* opts[]={"WI-FI","REDES SALVAS","VOLTAR"};
-  selected=constrain(selected,0,2);
-  drawSimpleList("CONTROL CENTER",opts,3,selected,31,23);
+  const char* opts[]={"ACCOUNT","WI-FI","REDES SALVAS","VOLTAR"};
+  selected=constrain(selected,0,3);
+  drawSimpleList("CONTROL CENTER",opts,4,selected,27,21);
   tft.setTextColor(WiFi.status()==WL_CONNECTED?ST7735_GREEN:ST7735_YELLOW);
   tft.setCursor(4,116);
   tft.print(WiFi.status()==WL_CONNECTED?"CONECTADO":"DESCONECTADO");
 }
+void drawAccountMenu(){
+  screen=ACCOUNT_MENU;
+  const char* opts[]={"ENTRAR NA CONTA","CRIAR CONTA","VOLTAR"};
+  selected=constrain(selected,0,2);
+  drawSimpleList("BOX ACCOUNT",opts,3,selected,31,23);
+  tft.setTextColor(cyan);tft.setCursor(4,112);
+  tft.print("BOX CLOUD / CONTA");
+}
+
 void loadSavedWifiList(){
   savedWifiCount=0;
   if(!nvsFilesReady)return;
@@ -1110,8 +1120,12 @@ void handleNavigation(int dir){
     }
 
     case WIFI_MENU:
-      if(dir==-2||dir==-1)selected=max(0,selected-1);else if(dir==2||dir==1)selected=min(2,selected+1);
+      if(dir==-2||dir==-1)selected=max(0,selected-1);else if(dir==2||dir==1)selected=min(3,selected+1);
       drawWifiMenu();break;
+
+    case ACCOUNT_MENU:
+      if(dir==-2||dir==-1)selected=max(0,selected-1);else if(dir==2||dir==1)selected=min(2,selected+1);
+      drawAccountMenu();break;
 
     case FILES_MENU:
       if(dir==-2||dir==-1)selected=max(0,selected-1);
@@ -1208,6 +1222,7 @@ void handleBack(){
     case MENU: break;
     case APP: drawMenu(); break;
     case WIFI_MENU: selected=6; drawAppScreen(6); break;
+    case ACCOUNT_MENU: selected=0; drawWifiMenu(); break;
     case WIFI_SCAN: case WIFI_SAVED: selected=0; drawWifiMenu(); break;
     case KEYBOARD: selected=0; drawNetworkList(); break;
     case WIFI_STATUS: selected=0; drawWifiMenu(); break;
@@ -1248,9 +1263,21 @@ void handleSelect(){
     case APP:drawMenu();break;
 
     case WIFI_MENU:
-      if(selected==0)scanWifi();
-      else if(selected==1){savedWifiSelected=0;drawSavedWifiList();}
+      if(selected==0)drawAccountMenu();
+      else if(selected==1)scanWifi();
+      else if(selected==2){savedWifiSelected=0;drawSavedWifiList();}
       else{selected=6;drawAppScreen(6);}
+      break;
+
+    case ACCOUNT_MENU:
+      if(selected==0||selected==1){
+        drawStatusBar(selected==0?"BOX ACCOUNT / LOGIN":"BOX ACCOUNT / CADASTRO");
+        tft.setTextColor(uiText);tft.setCursor(5,43);tft.print("PROXIMA ETAPA:");
+        tft.setCursor(5,59);tft.print("Conectar ao BOX CLOUD");
+        tft.setCursor(5,75);tft.print("com email e senha.");
+        tft.setTextColor(cyan);tft.setCursor(5,112);tft.print("S1 para voltar");
+        screen=ACCOUNT_MENU;
+      }else{selected=0;drawWifiMenu();}
       break;
 
     case FILES_MENU:
