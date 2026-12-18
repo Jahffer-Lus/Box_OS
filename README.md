@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Um sistema operacional embarcado, feito para explorar, criar e evoluir.</strong><br>
-  <em>Projeto criado por Jahffer Luz com apoio do ChatGPT.</em>
+  <em>Projeto criado por Jahffer Luz.</em>
 </p>
 
 <p align="center">
